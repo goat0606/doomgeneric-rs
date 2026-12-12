@@ -17,6 +17,26 @@ use crate::Platform;
 /// doomkeys.h:57 — the right shift key (i_input.c's shift tracking).
 pub const KEY_RSHIFT: u8 = 0x80 + 0x36;
 
+pub const SHIFTXFORM: [u8; 256] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    32, 33, 34, 35, 36, 37, 38, 34, 40, 41, 42, 43, 60, 95, 62, 63,
+    41, 33, 64, 35, 36, 37, 94, 38, 42, 40, 58, 58, 60, 43, 62, 63,
+    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+    80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 33, 93, 34, 95,
+    39, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+    80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 123, 124, 125, 126, 127,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
+
 impl Engine {
     // ---- i_timer.c ----
 
@@ -70,6 +90,16 @@ impl Engine {
                     let mut ev = Event::default();
                     ev.typ = if pressed { EV_KEYDOWN } else { EV_KEYUP };
                     ev.data1 = key as i32;
+                    // GetTypedChar: shiftdown > 0 → shiftxform[key], else key.
+                    ev.data2 = if pressed {
+                        if self.shiftdown > 0 {
+                            SHIFTXFORM[key as usize] as i32
+                        } else {
+                            key as i32
+                        }
+                    } else {
+                        0
+                    };
                     if key == KEY_RSHIFT {
                         self.shiftdown = if pressed { 1 } else { 0 };
                     }
@@ -133,7 +163,7 @@ impl Engine {
         // read events from the OS
         self.i_start_tic(plat);
         // process them (D_ProcessEvents → M_Responder/G_Responder)
-        self.d_process_events();
+        self.d_process_events(plat);
         // run the menu ticker (M_Ticker: the skull counter)
         self.m_ticker();
 

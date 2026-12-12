@@ -152,8 +152,53 @@ pub struct Engine {
     pub quick_save_slot: i32,
     pub inhelpscreens: bool,
     pub message_last_menu_active: bool,
-    /// `screenblocks` (init 11; M_Init reads it).
+    /// `screenblocks` (m_menu.c:78 init 10; M_Init reads it).
     pub screenblocks: i32,
+    /// m_menu.c's `currentMenu` — index into the menu table.
+    pub current_menu: crate::menu::MenuId,
+    pub mouse_sensitivity: i32,
+    pub detail_level: i32,
+    /// i_video.c's `usegamma`.
+    pub use_gamma: i32,
+    pub message_needs_input: bool,
+    pub message_routine: Option<crate::menu::MsgRoutine>,
+    pub save_string_enter: bool,
+    pub save_slot: i32,
+    pub save_char_index: i32,
+    pub save_old_string: [u8; 24],
+    pub savegame_strings: Vec<[u8; 24]>,
+    pub end_string: String,
+    pub epi: i32,
+    /// g_game.c's `d_skill`/`d_episode`/`d_map` (G_DeferedInitNew).
+    pub d_skill: i32,
+    pub d_episode: i32,
+    pub d_map: i32,
+    /// r_main.c's `setblocks`/`setdetail` (R_SetViewSize).
+    pub setblocks: i32,
+    pub setdetail: i32,
+    /// s_sound.c's `S_sfx[i].usefulness`/`.lumpnum` runtime state.
+    pub sfx_usefulness: Vec<i32>,
+    pub sfx_lumpnum: Vec<i32>,
+    /// g_game.c's `savename` (G_LoadGame).
+    pub savename: String,
+    /// m_menu.c's runtime menu table (M_Init builds and mutates it).
+    pub menu_defs: Vec<crate::menu::MenuDef>,
+    /// m_menu.c M_Responder's statics.
+    pub joywait: i32,
+    pub mousewait: i32,
+    pub menu_mousey: i32,
+    pub menu_lasty: i32,
+    pub menu_mousex: i32,
+    pub menu_lastx: i32,
+    /// m_controls.c's `joybmenu` (init -1).
+    pub joybmenu: i32,
+    /// i_input.c's `vanilla_keyboard_mapping` (init 1).
+    pub vanilla_keyboard_mapping: bool,
+    /// d_main.c's `devparm` (init false; -devparm sets it).
+    pub devparm: bool,
+    /// m_config.c's `configdir` / `savegamedir`.
+    pub configdir: String,
+    pub savegamedir: String,
 
     // ---- s_sound.c / i_sound.c ----
     /// s_sound.c's `sfxVolume` / `musicVolume` globals (init 8) — D_DoomMain
@@ -328,7 +373,40 @@ impl Engine {
             quick_save_slot: 0,
             inhelpscreens: false,
             message_last_menu_active: false,
-            screenblocks: 11,
+            screenblocks: 10,
+            current_menu: crate::menu::MenuId::Main,
+            mouse_sensitivity: 5,
+            detail_level: 0,
+            use_gamma: 0,
+            message_needs_input: false,
+            message_routine: None,
+            save_string_enter: false,
+            save_slot: 0,
+            save_char_index: 0,
+            save_old_string: [0; 24],
+            savegame_strings: vec![[0u8; 24]; 10],
+            end_string: String::new(),
+            epi: 0,
+            d_skill: 0,
+            d_episode: 0,
+            d_map: 1,
+            setblocks: 0,
+            setdetail: 0,
+            sfx_usefulness: vec![-1; crate::sound::NUMSFX as usize],
+            sfx_lumpnum: vec![-1; crate::sound::NUMSFX as usize],
+            savename: String::new(),
+            menu_defs: Vec::new(),
+            joywait: 0,
+            mousewait: 0,
+            menu_mousey: 0,
+            menu_lasty: 0,
+            menu_mousex: 0,
+            menu_lastx: 0,
+            joybmenu: -1,
+            vanilla_keyboard_mapping: true,
+            devparm: false,
+            configdir: ".".to_string(),
+            savegamedir: String::new(),
             sfx_volume: 8,
             music_volume: 8,
             snd_sfx_volume: 0,
@@ -710,7 +788,16 @@ impl Engine {
     // ---- D_StartTitle / D_DoomLoop / doomgeneric_Tick ----
 
     /// `D_StartTitle` (d_main.c:~640).
-    fn d_start_title(&mut self) {
+    /// `I_SetPalette(W_CacheLumpName("PLAYPAL", PU_CACHE))` (i_video.c).
+    pub fn i_set_palette(&mut self, plat: &mut dyn Platform) {
+        let lump = self.wads.cache_lump_name(PLAYPAL.as_bytes(), crate::w_wad::PU_CACHE);
+        let len = self.wads.lump_length(lump);
+        let palette = self.wads.lump_data(lump)[..len.max(0) as usize].to_vec();
+        self.video.set_palette(&palette, self.use_gamma as usize);
+        let _ = plat;
+    }
+
+    pub fn d_start_title(&mut self) {
         self.gameaction = GA_NOTHING;
         self.demosequence = -1;
         self.d_advance_demo();
@@ -751,7 +838,7 @@ impl Engine {
         self.try_run_tics(plat);
         // S_UpdateSounds(players[consoleplayer].mo) — the listener mobj is
         // NULL at the title screen; the call is silent.
-        self.s_update_sounds(plat);
+        self.s_update_sounds(None, plat);
         if self.video.screenvisible {
             self.d_display(plat);
         }
@@ -804,16 +891,13 @@ impl Engine {
         // Set the palette when the gamestate changes and we are not in a
         // level (the level path uses its own colormaps).
         if self.gamestate != self.display_oldgamestate && self.gamestate != GS_LEVEL {
-            let lump = self.wads.cache_lump_name(PLAYPAL.as_bytes(), crate::w_wad::PU_CACHE);
-            let len = self.wads.lump_length(lump);
-            let palette = self.wads.lump_data(lump)[..len.max(0) as usize].to_vec();
-            self.video.set_palette(&palette);
+            self.i_set_palette(plat);
         }
         self.display_oldgamestate = self.wipegamestate;
         self.wipegamestate = self.gamestate;
 
-        // M_Drawer: inhelpscreens=false, no message, menu inactive.
-        self.m_drawer();
+        // M_Drawer: message, then the active menu.
+        self.m_drawer(plat);
 
         // NetUpdate: may build tics (the harness clock only moves in sleeps,
         // so this is usually a no-op inside D_Display).

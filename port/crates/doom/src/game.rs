@@ -296,11 +296,8 @@ impl Engine {
             && (self.demoplayback || self.gamestate == GS_DEMOSCREEN)
         {
             match ev.typ {
-                EV_KEYDOWN | EV_MOUSE | EV_JOYSTICK => {
-                    // M_StartControlPanel opens the menu — unimplemented;
-                    // that is the menu task's engine.
-                    self.i_error("G_Responder: M_StartControlPanel unimplemented (menu)");
-                }
+                EV_KEYDOWN => self.m_start_control_panel(),
+                EV_MOUSE | EV_JOYSTICK if ev.data1 != 0 => self.m_start_control_panel(),
                 _ => {}
             }
             return true;

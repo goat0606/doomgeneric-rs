@@ -42,6 +42,59 @@ pub const NUMSFX: i32 = 109;
 /// s_sound.c:106 — the mixing channel count.
 pub const SND_CHANNELS: usize = 8;
 
+/// i_sound.c's NORM_SEP.
+pub const NORM_SEP: i32 = 128;
+
+/// sounds.c's `S_sfx[]` names, indexed by the sfx_ enum (0 = "none").
+pub const SFX_NAMES: [&str; NUMSFX as usize] = [
+    "none", "pistol", "shotgn", "sgcock", "dshtgn", "dbopn", "dbcls", "dbload",
+    "plasma", "bfg", "sawup", "sawidl", "sawful", "sawhit", "rlaunc", "rxplod",
+    "firsht", "firxpl", "pstart", "pstop", "doropn", "dorcls", "stnmov", "swtchn",
+    "swtchx", "plpain", "dmpain", "popain", "vipain", "mnpain", "pepain", "slop",
+    "itemup", "wpnup", "oof", "telept", "posit1", "posit2", "posit3", "bgsit1",
+    "bgsit2", "sgtsit", "cacsit", "brssit", "cybsit", "spisit", "bspsit", "kntsit",
+    "vilsit", "mansit", "pesit", "sklatk", "sgtatk", "skepch", "vilatk", "claw",
+    "skeswg", "pldeth", "pdiehi", "podth1", "podth2", "podth3", "bgdth1", "bgdth2",
+    "sgtdth", "cacdth", "skldth", "brsdth", "cybdth", "spidth", "bspdth", "vildth",
+    "kntdth", "pedth", "skedth", "posact", "bgact", "dmact", "bspact", "bspwlk",
+    "vilact", "noway", "barexp", "punch", "hoof", "metal", "chgun", "tink",
+    "bdopn", "bdcls", "itmbk", "flame", "flamst", "getpow", "bospit", "boscub",
+    "bossit", "bospn", "bosdth", "manatk", "mandth", "sssit", "ssdth", "keenpn",
+    "keendt", "skeact", "skesit", "skeatk", "radio"
+];
+
+/// sounds.c's `S_sfx[]` priorities.
+pub const SFX_PRIORITIES: [i32; NUMSFX as usize] = [
+    0, 64, 64, 64, 64, 64, 64, 64,
+    64, 64, 64, 118, 64, 64, 64, 70,
+    70, 70, 100, 100, 100, 100, 119, 78,
+    78, 96, 96, 96, 96, 96, 96, 78,
+    78, 78, 96, 32, 98, 98, 98, 98,
+    98, 98, 98, 94, 92, 90, 90, 90,
+    90, 90, 90, 70, 70, 70, 70, 70,
+    70, 32, 32, 70, 70, 70, 70, 70,
+    70, 70, 70, 32, 32, 32, 32, 32,
+    32, 32, 32, 120, 120, 120, 100, 100,
+    100, 78, 60, 64, 70, 70, 64, 60,
+    100, 100, 100, 32, 32, 60, 70, 70,
+    70, 70, 70, 70, 70, 70, 70, 70,
+    70, 70, 70, 70, 60
+];
+
+/// sounds.c's `SFX_LINK` entries: chgun (86) links to pistol (1).
+pub const SFX_LINK: [Option<usize>; NUMSFX as usize] = {
+    let mut t: [Option<usize>; NUMSFX as usize] = [None; NUMSFX as usize];
+    t[86] = Some(1);
+    t
+};
+
+/// sounds.c's `SFX_LINK_VOLUME`: chgun's volume offset (0).
+pub const SFX_LINK_VOLUME: [i32; NUMSFX as usize] = {
+    let mut t = [0i32; NUMSFX as usize];
+    t[86] = 0;
+    t
+};
+
 /// `S_music[]` names (sounds.c), indexed by the musicenum_t values.
 /// Index 0 is the NULL entry (`MUSIC(NULL)`); it is never playable.
 pub const S_MUSIC_NAMES: [&str; NUMMUSIC as usize] = [
@@ -78,7 +131,8 @@ pub struct Channel {
     /// `sfxinfo` pointer placeholder (None = 0 in C).
     pub sfxinfo: Option<usize>,
     pub handle: i32,
-    pub origin: [i32; 3],
+    /// `origin` pointer identity (None = NULL); player mobj index when set.
+    pub origin: Option<usize>,
 }
 
 impl Engine {
@@ -131,8 +185,8 @@ impl Engine {
         // channels = Z_Malloc(snd_channels*sizeof(channel_t)); all free.
         self.channels = vec![Channel::default(); SND_CHANNELS];
         self.mus_paused = false;
-        // S_sfx[i].lumpnum = usefulness = -1 for i in 1..NUMSFX — the sfx
-        // table is unobservable at the title screen; noted, not stored.
+        // S_sfx[i].lumpnum = usefulness = -1 for i in 1..NUMSFX — stored in
+        // Engine's sfx_lumpnum / sfx_usefulness (init -1 in Engine::new).
         // I_AtExit(S_Shutdown, true): S_Shutdown only runs on I_Error, and
         // its platform calls emit nothing — the registry is not needed.
     }
@@ -295,13 +349,153 @@ impl Engine {
     /// Update + Poll, both silent under the harness) then the channel loop —
     /// every channel is empty at the title screen. `listener` (the player's
     /// mobj) is NULL here.
-    pub fn s_update_sounds(&mut self, plat: &mut dyn Platform) {
+    pub fn s_update_sounds(&mut self, listener: Option<usize>, plat: &mut dyn Platform) {
         self.i_update_sound(plat);
-        for ch in self.channels.iter_mut() {
-            if ch.sfxinfo.is_some() {
-                // Sound-is-playing / origin tracking: level play only.
-                self.i_error("S_UpdateSounds: active channel unimplemented (level play)");
+        for cnum in 0..self.channels.len() {
+            if let Some(idx) = self.channels[cnum].sfxinfo {
+                if self.i_sound_is_playing(self.channels[cnum].handle, plat) {
+                    let mut volume = self.snd_sfx_volume;
+                    if let Some(link) = SFX_LINK[idx] {
+                        volume += SFX_LINK_VOLUME[idx];
+                        if volume < 1 {
+                            self.s_stop_channel(cnum, plat);
+                            continue;
+                        } else if volume > self.snd_sfx_volume {
+                            volume = self.snd_sfx_volume;
+                        }
+                    }
+                    // c->origin && listener != c->origin: S_AdjustSoundParams
+                    // — origin is NULL for every menu/NULL-origin sound.
+                } else {
+                    self.s_stop_channel(cnum, plat);
+                }
             }
+        }
+    }
+
+    /// `S_StartSound(origin, sfx_id)` (s_sound.c:391). `origin` None = NULL.
+    pub fn s_start_sound(&mut self, origin: Option<usize>, sfx_id: i32, plat: &mut dyn Platform) {
+        let mut volume = self.snd_sfx_volume;
+        if sfx_id < 1 || sfx_id > NUMSFX {
+            self.i_error(&format!("Bad sfx #: {sfx_id}"));
+            return;
+        }
+        let idx = sfx_id as usize;
+        if let Some(link) = SFX_LINK[idx] {
+            volume += SFX_LINK_VOLUME[idx];
+            if volume < 1 {
+                return;
+            }
+            if volume > self.snd_sfx_volume {
+                volume = self.snd_sfx_volume;
+            }
+        }
+        // origin NULL (menu) → sep = NORM_SEP; the AdjustSoundParams branch
+        // needs a player mobj and never runs here.
+        let sep = NORM_SEP;
+        self.s_stop_sound(origin, plat);
+        let cnum = self.s_get_channel(origin, idx, plat);
+        if cnum < 0 {
+            return;
+        }
+        // if (sfx->usefulness++ < 0) sfx->usefulness = 1;
+        let u = self.sfx_usefulness[idx];
+        self.sfx_usefulness[idx] = u + 1;
+        if u < 0 {
+            self.sfx_usefulness[idx] = 1;
+        }
+        if self.sfx_lumpnum[idx] < 0 {
+            self.sfx_lumpnum[idx] = self.i_get_sfx_lump_num(idx, plat);
+        }
+        self.channels[cnum as usize].handle = self.i_start_sound(idx, cnum, volume, sep, plat);
+    }
+
+    /// `S_StopSound(origin)` (s_sound.c:243).
+    pub fn s_stop_sound(&mut self, origin: Option<usize>, plat: &mut dyn Platform) {
+        for cnum in 0..self.channels.len() {
+            if self.channels[cnum].sfxinfo.is_some()
+                && self.channels[cnum].origin == origin
+            {
+                self.s_stop_channel(cnum, plat);
+                break;
+            }
+        }
+    }
+
+    /// `S_StopChannel(cnum)` (s_sound.c:152).
+    pub fn s_stop_channel(&mut self, cnum: usize, plat: &mut dyn Platform) {
+        if let Some(idx) = self.channels[cnum].sfxinfo {
+            if self.i_sound_is_playing(self.channels[cnum].handle, plat) {
+                self.i_stop_sound(self.channels[cnum].handle, plat);
+            }
+            // other channels sharing the sfxinfo: the loop in the C only
+            // breaks; usefulness degrades once.
+            self.sfx_usefulness[idx] -= 1;
+            self.channels[cnum].sfxinfo = None;
+        }
+    }
+
+    /// `S_GetChannel(origin, sfxinfo)` (s_sound.c:262).
+    pub fn s_get_channel(&mut self, origin: Option<usize>, sfx_id: usize, plat: &mut dyn Platform) -> i32 {
+        let mut cnum = 0;
+        while cnum < self.channels.len() {
+            if self.channels[cnum].sfxinfo.is_none() {
+                break;
+            } else if origin.is_some() && self.channels[cnum].origin == origin {
+                self.s_stop_channel(cnum, plat);
+                break;
+            }
+            cnum += 1;
+        }
+        if cnum == self.channels.len() {
+            cnum = 0;
+            while cnum < self.channels.len() {
+                let other = self.channels[cnum].sfxinfo.unwrap();
+                if SFX_PRIORITIES[other] >= SFX_PRIORITIES[sfx_id] {
+                    break;
+                }
+                cnum += 1;
+            }
+            if cnum == self.channels.len() {
+                return -1;
+            }
+            self.s_stop_channel(cnum, plat);
+        }
+        self.channels[cnum].sfxinfo = Some(sfx_id);
+        self.channels[cnum].origin = origin;
+        cnum as i32
+    }
+
+    /// `I_GetSfxLumpNum(sfx)` (i_sound.c): the link's name, `ds`-prefixed.
+    pub fn i_get_sfx_lump_num(&mut self, sfx_id: usize, plat: &mut dyn Platform) -> i32 {
+        let name = if let Some(link) = SFX_LINK[sfx_id] {
+            SFX_NAMES[link]
+        } else {
+            SFX_NAMES[sfx_id]
+        };
+        plat.snd_get_sfx_lump_num(name, true)
+    }
+
+    /// `I_StartSound` / `I_StopSound` / `I_SoundIsPlaying` (i_sound.c).
+    pub fn i_start_sound(&mut self, sfx_id: usize, channel: i32, vol: i32, sep: i32, plat: &mut dyn Platform) -> i32 {
+        if self.sound_module {
+            plat.snd_start_sound(SFX_NAMES[sfx_id], self.sfx_lumpnum[sfx_id] as i32, channel, vol, sep)
+        } else {
+            -1
+        }
+    }
+
+    pub fn i_stop_sound(&mut self, handle: i32, plat: &mut dyn Platform) {
+        if self.sound_module {
+            plat.snd_stop_sound(handle);
+        }
+    }
+
+    pub fn i_sound_is_playing(&mut self, handle: i32, plat: &mut dyn Platform) -> bool {
+        if self.sound_module {
+            plat.snd_sound_is_playing(handle)
+        } else {
+            false
         }
     }
 

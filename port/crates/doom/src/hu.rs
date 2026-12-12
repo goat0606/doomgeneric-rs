@@ -49,6 +49,7 @@
 //!   index) `i_error` with the C's consequence named, per the port's rule.
 
 use crate::engine::Engine;
+use crate::Platform;
 use crate::game::{MAXPLAYERS, TICRATE};
 use crate::stubs::{i_error, EXE_CHEX, MISSION_DOOM, MISSION_DOOM2, MISSION_PACK_PLUT, MISSION_PACK_TNT, MODE_COMMERCIAL};
 use crate::video::{Video, SCREENWIDTH};
@@ -884,7 +885,7 @@ impl Engine {
 
     /// `HU_Ticker` (hu_stuff.c, via g_game.c:1011 — G_Ticker's GS_LEVEL
     /// case, after P_Ticker). Unreachable at the title screen.
-    pub fn hu_ticker(&mut self) {
+    pub fn hu_ticker(&mut self, plat: &mut dyn Platform) {
         // countdown to message clear
         // C: if (message_counter && !--message_counter)
         if self.hu.message_counter != 0 {
@@ -956,9 +957,9 @@ impl Engine {
                                     self.hu.message_on = true;
                                     self.hu.message_counter = HU_MSGTIMEOUT;
                                     if self.gamemode == MODE_COMMERCIAL {
-                                        self.s_start_sound(0, SFX_RADIO);
+                                        self.s_start_sound(Some(i), SFX_RADIO, plat);
                                     } else {
-                                        self.s_start_sound(0, SFX_TINK);
+                                        self.s_start_sound(Some(i), SFX_TINK, plat);
                                     }
                                 }
                                 self.hu.w_inputbuffer[i].reset();

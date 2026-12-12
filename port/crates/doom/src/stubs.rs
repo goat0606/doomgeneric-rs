@@ -53,7 +53,10 @@ impl Engine {
 
     /// `M_SetConfigDir(NULL)`: resolve the default config dir. Unobservable —
     /// no config file is ever read or written on the title path.
-    pub fn m_set_config_dir(&mut self) {}
+    pub fn m_set_config_dir(&mut self) {
+        // GetDefaultConfigDir returns "."; M_MakeDirectory(configdir).
+        let _ = std::fs::create_dir_all(&self.configdir);
+    }
 
     /// `M_SetConfigFilenames("default.cfg", "doom.cfg")`.
     pub fn m_set_config_filenames(&mut self) {}
@@ -69,7 +72,11 @@ impl Engine {
 
     /// `M_GetSaveGameDir`: returns a malloc'd path; the result is stored and
     /// never read at the title screen.
-    pub fn m_get_save_game_dir(&mut self) {}
+    pub fn m_get_save_game_dir(&mut self) {
+        // M_GetSaveGameDir: configdir + "/.savegame/"; M_MakeDirectory.
+        self.savegamedir = format!("{}/.savegame/", self.configdir);
+        let _ = std::fs::create_dir_all(&self.savegamedir);
+    }
 
     /// `D_BindVariables`: registers the cfg-bindable variables. No cfg file
     /// exists, so nothing is bound.
@@ -143,6 +150,14 @@ impl Engine {
         self.setsizeneeded = false;
     }
 
+    /// `R_SetViewSize` (r_main.c): mark the view size dirty and record the
+    /// requested blocks/detail.
+    pub fn r_set_view_size(&mut self, blocks: i32, detail: i32) {
+        self.setsizeneeded = true;
+        self.setblocks = blocks;
+        self.setdetail = detail;
+    }
+
     /// `P_Init` (p_setup.c): registers the thing/sector function tables and
     /// `R_InitSprites`. It spawns no thinkers and no sectors — the title
     /// screen's thinker list and `numsectors` stay empty/zero, which the
@@ -153,7 +168,15 @@ impl Engine {
     /// port's only caller is HU_Ticker's netgame chat branch — netgame is
     /// false at the title screen, and sound events are not in the trace —
     /// so the channel bookkeeping (the sound task's) is stubbed silent.
-    pub fn s_start_sound(&mut self, _player: i32, _sfx: i32) {}
+    /// `I_WaitVBL(count)` (i_video.c): the body is commented out — a no-op.
+    pub fn i_wait_vbl(&mut self, _count: i32) {}
+
+    /// `I_Quit` (i_system.c:246): run the exit functions, then exit. The
+    /// trace file is written line-by-line (unbuffered), so the E line is
+    /// skipped exactly as under the C reference.
+    pub fn i_quit(&mut self) {
+        std::process::exit(0);
+    }
 
     /// `ST_Init` (st_stuff.c): the status-bar state; drawn only in
     /// `GS_LEVEL`.
@@ -170,9 +193,12 @@ impl Engine {
     /// `D_ProcessEvents` (d_main.c:139): pop the event queue; the menu
     /// responder gets first refusal, then the game responder. Empty queue at
     /// the title screen.
-    pub fn d_process_events(&mut self) {
+    pub fn d_process_events(&mut self, plat: &mut dyn Platform) {
+        if self.storedemo {
+            return;
+        }
         while let Some(ev) = self.d_pop_event() {
-            if self.m_responder(&ev) {
+            if self.m_responder(&ev, plat) {
                 continue;
             }
             self.g_responder(&ev);

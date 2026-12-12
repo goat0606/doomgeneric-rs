@@ -7,7 +7,7 @@
 //! Same arguments, case format and trace format as `doomref`
 //! (ref/harness/harness.c, specified in ref/HARNESS.md).
 //! Exit code 3 means "this mode is not implemented yet".
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::process::ExitCode;
 
@@ -303,7 +303,11 @@ fn parse_run_case(text: &str) -> RunCase {
                     "up" => false,
                     _ => panic!("key direction"),
                 };
-                let code: u32 = it.next().expect("key code").parse().expect("key code");
+                let code_s = it.next().expect("key code");
+                let code: u32 = match code_s.strip_prefix("0x").or_else(|| code_s.strip_prefix("0X")) {
+                    Some(h) => u32::from_str_radix(h, 16).expect("key code"),
+                    None => code_s.parse().expect("key code"),
+                };
                 case.keys.push((frame, pressed, code as u8));
             }
             "save" => {
@@ -343,6 +347,8 @@ struct TracePlatform {
     keypos: usize,
     /// `channel_end[NUM_CHANNELS]` for Snd_SoundIsPlaying.
     channel_end: Vec<i64>,
+    /// The engine's Wads, for Snd_GetSfxLumpNum / sfx_duration_ms.
+    wads: *const doom::w_wad::Wads,
     /// The registered/playing song (Mus_* bookkeeping).
     next_song: usize,
     playing_song: usize,
@@ -350,7 +356,7 @@ struct TracePlatform {
 }
 
 impl TracePlatform {
-    fn new(out: std::fs::File, keys: Vec<(i64, bool, u8)>) -> Self {
+    fn new(out: std::fs::File, keys: Vec<(i64, bool, u8)>, wads: *const doom::w_wad::Wads) -> Self {
         Self {
             frame: 0,
             draw_index: 0,
@@ -359,10 +365,37 @@ impl TracePlatform {
             keys,
             keypos: 0,
             channel_end: vec![0; 16], // NUM_CHANNELS
+            wads,
             next_song: 0,
             playing_song: 0,
             song_paused: false,
         }
+    }
+
+    /// harness.c's sfx_duration_ms: the DMX header's sample count times
+    /// 1000 over its sample rate; 0 if the lump is not a DMX sound.
+    #[allow(unsafe_code)]
+    fn sfx_duration_ms(&self, lumpnum: i32) -> u32 {
+        if lumpnum < 0 {
+            return 0;
+        }
+        let wads = unsafe { &*self.wads };
+        let len = wads.lump_length(lumpnum as usize);
+        if len < 8 {
+            return 0;
+        }
+        let data = match wads.read_lump(lumpnum as usize) {
+            Ok(d) => d,
+            Err(_) => return 0,
+        };
+        if data[0] == 3 && data[1] == 0 {
+            let rate = u16::from_le_bytes([data[2], data[3]]) as u32;
+            let count = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+            if rate != 0 {
+                return ((count as u64 * 1000) / rate as u64) as u32;
+            }
+        }
+        0
     }
 
     fn line(&mut self, s: String) {
@@ -415,10 +448,21 @@ impl Platform for TracePlatform {
 
     fn snd_shutdown(&mut self) {}
 
-    fn snd_get_sfx_lump_num(&mut self, _sfx_name: &str, _prefix: bool) -> i32 {
-        // Sfx lump lookup needs the Engine's Wads; no sfx is ever started on
-        // the title path. Wire when a level-play task needs it.
-        -1
+    #[allow(unsafe_code)]
+    fn snd_get_sfx_lump_num(&mut self, sfx_name: &str, prefix: bool) -> i32 {
+        // Snd_GetSfxLumpNum: namebuf = "ds%s" (prefix) or the bare name.
+        let wads = unsafe { &*self.wads };
+        let mut namebuf = [0u8; 9];
+        if prefix {
+            namebuf[0] = b'd';
+            namebuf[1] = b's';
+            let n = sfx_name.len().min(7);
+            namebuf[2..2 + n].copy_from_slice(&sfx_name.as_bytes()[..n]);
+        } else {
+            let n = sfx_name.len().min(8);
+            namebuf[..n].copy_from_slice(&sfx_name.as_bytes()[..n]);
+        }
+        wads.get_num_for_name(&namebuf) as i32
     }
 
     fn snd_update(&mut self) {}
@@ -427,10 +471,13 @@ impl Platform for TracePlatform {
         self.line(format!("A {} param {} {} {}\n", self.frame, channel, vol, sep));
     }
 
-    fn snd_start_sound(&mut self, sfx_name: &str, _lumpnum: i32, channel: i32, vol: i32, sep: i32) -> i32 {
-        // Snd_StartSound: the start line; the channel settles immediately.
+    fn snd_start_sound(&mut self, sfx_name: &str, lumpnum: i32, channel: i32, vol: i32, sep: i32) -> i32 {
+        // Snd_StartSound: the start line; channel_end = clock_ms + duration.
         self.line(format!("A {} start {} {} {} {}\n", self.frame, sfx_name, channel, vol, sep));
-        self.channel_end[channel as usize] = self.frame + 1;
+        if channel >= 0 && channel < 16 {
+            self.channel_end[channel as usize] =
+                self.clock_ms as i64 + self.sfx_duration_ms(lumpnum) as i64;
+        }
         channel
     }
 
@@ -440,7 +487,10 @@ impl Platform for TracePlatform {
     }
 
     fn snd_sound_is_playing(&mut self, channel: i32) -> bool {
-        self.frame < self.channel_end[channel as usize]
+        if channel < 0 || channel >= 16 {
+            return false;
+        }
+        (self.clock_ms as i64) < self.channel_end[channel as usize]
     }
 
     fn snd_cache_sounds(&mut self, _num_sounds: i32) {}
@@ -654,8 +704,8 @@ fn run_mode(case_path: &str, out_path: &str, workdir: &str) -> ExitCode {
     let mut argv = vec!["doom".to_string(), "-iwad".to_string(), iwad_path];
     argv.extend(case.args.iter().cloned());
 
-    let mut plat = TracePlatform::new(out, case.keys.clone());
     let mut engine = Engine::new(argv);
+    let mut plat = TracePlatform::new(out, case.keys.clone(), &engine.wads as *const _);
 
     // Frame 0: the case's actions run before the engine exists (the harness
     // runs them against a zeroed engine too); save/load/exitlevel are
