@@ -816,6 +816,9 @@ impl Engine {
                 self.random.ticsr
             );
         }
+        // P_SetupLevel (p_setup.c:767): make sure all sounds are stopped
+        // and the level music starts before the world specials spawn.
+        self.s_start();
         // P_SetupLevel (p_setup.c:827-829): clear the special respawn que,
         // then set up world state (sector/line specials).
         self.iquehead = 0;

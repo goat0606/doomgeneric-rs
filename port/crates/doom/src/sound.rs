@@ -230,6 +230,36 @@ pub const S_STEREO_SWING: i32 = 96 * crate::p_setup::FRACUNIT;
 /// `NORM_SEP` — the separation of a sound with no origin.
 pub const NORM_SEP: i32 = 128;
 
+/// Origins for sector `soundorg` (the C passes `&sector->soundorg`, a
+/// `degenmobj_t*`). The port encodes them as `SOUNDBASE + sector index`,
+/// above every thinker id, and resolves their position through the level's
+/// sectors instead of the thinkers array.
+pub const SOUNDBASE: i32 = 1 << 20;
+
+impl Engine {
+    /// The sound origin id of a sector's `soundorg`.
+    pub fn sound_org_origin(&self, sector: usize) -> i32 {
+        SOUNDBASE + sector as i32
+    }
+
+    /// The (x, y) of a sound origin: a thinker's position, or the sector's
+    /// `soundorg` for `SOUNDBASE`-encoded origins.
+    pub fn sound_origin_xy(&self, origin: i32) -> (i32, i32) {
+        if origin >= SOUNDBASE {
+            let sec = (origin - SOUNDBASE) as usize;
+            if let Some(lvl) = self.level.as_ref() {
+                if let Some(s) = lvl.sectors.get(sec) {
+                    return (s.soundorg_x, s.soundorg_y);
+                }
+            }
+            (0, 0)
+        } else {
+            let t = &self.thinkers[origin as usize];
+            (t.x, t.y)
+        }
+    }
+}
+
 impl Engine {
     /// `I_InitSound(use_sfx_prefix)` (i_sound.c): pick the sfx module via
     /// the device list, then the music module unconditionally.
@@ -323,36 +353,6 @@ impl Engine {
         self.s_change_music(m_id, false);
     }
 
-    /// `S_Start` (s_sound.c:191): per-level startup. Kills every playing
-    /// sound, clears `mus_paused`, then changes to the level's music. Called
-    /// from `P_SetupLevel` ("Make sure all sounds are stopped before
-    /// Z_FreeTags"), before the map is loaded.
-    pub fn s_start(&mut self) {
-        // kill all playing sounds at start of level
-        for cnum in 0..self.channels.len() {
-            if self.channels[cnum].sfxinfo.is_some() {
-                self.s_stop_channel(cnum);
-            }
-        }
-        // start new music for the level
-        self.mus_paused = false;
-        let mnum;
-        if self.gamemode == crate::stubs::MODE_COMMERCIAL {
-            mnum = MUS_RUNNIN + self.gamemap - 1;
-        } else {
-            // spmus: the shareware hidden fourth-episode music table.
-            const SPMUS: [i32; 9] = [
-                MUS_E3M4, MUS_E3M2, MUS_E3M3, MUS_E1M5, MUS_E2M7,
-                MUS_E2M4, MUS_E2M6, MUS_E2M5, MUS_E1M9,
-            ];
-            if self.gameepisode < 4 {
-                mnum = MUS_E1M1 + (self.gameepisode - 1) * 9 + self.gamemap - 1;
-            } else {
-                mnum = SPMUS[(self.gamemap - 1) as usize];
-            }
-        }
-        self.s_change_music(mnum, true);
-    }
 
     /// `S_ChangeMusic(musicnum, looping)` (s_sound.c:590): the intro swap,
     /// the same-song early return, the stop-old, the lump cache, then
@@ -494,7 +494,7 @@ impl Engine {
     pub fn s_update_sounds(&mut self) {
         self.i_update_sound();
         let listener = self.players[self.consoleplayer as usize].mo;
-        for cnum in 0..SND_CHANNELS {
+        for cnum in 0..self.channels.len() {
             let sfx = match self.channels[cnum].sfxinfo {
                 Some(s) => s,
                 None => continue,
@@ -533,7 +533,8 @@ impl Engine {
     }
 
     /// `S_StopChannel(cnum)` (s_sound.c): stop the sound if nothing else is
-    /// playing it, then drop the reference and decrement `usefulness`.
+    /// playing it, then degrade usefulness and drop the reference — the C
+    /// decrements `usefulness` unconditionally.
     fn s_stop_channel(&mut self, cnum: usize) {
         let sfx = match self.channels[cnum].sfxinfo {
             Some(s) => s,
@@ -556,7 +557,7 @@ impl Engine {
     /// `S_StopSound(origin)` (s_sound.c): stop the first channel playing a
     /// sound from this origin.
     pub fn s_stop_sound(&mut self, origin: i32) {
-        for i in 0..SND_CHANNELS {
+        for i in 0..self.channels.len() {
             if self.channels[i].sfxinfo.is_some() && self.channels[i].origin == origin {
                 self.s_stop_channel(i);
                 break;
@@ -570,6 +571,11 @@ impl Engine {
     /// C. When every channel is busy, kick out the first sound whose
     /// priority does not outrank ours; -1 when there is none.
     fn s_get_channel(&mut self, origin: i32, sfx: usize) -> i32 {
+        // The unit-test engines build an Engine without S_Init, so the
+        // channel vector is empty there; the C always has snd_channels.
+        if self.channels.is_empty() {
+            return -1;
+        }
         // Find an open channel, or one playing this origin's sound.
         let mut cnum = SND_CHANNELS;
         for i in 0..SND_CHANNELS {
@@ -651,7 +657,8 @@ impl Engine {
             return (volume, 0, false);
         }
         let mut angle = self.r_point_to_angle2(lx, ly, sx, sy);
-        if (angle as i32) > langle {
+        // angle_t is unsigned: compare as u32, as the C does.
+        if angle > langle as u32 {
             angle = angle.wrapping_sub(langle as u32);
         } else {
             angle = angle.wrapping_add(0xffff_ffffu32.wrapping_sub(langle as u32));
@@ -663,10 +670,11 @@ impl Engine {
             vol = self.snd_sfx_volume;
         } else if self.gamemap == 8 {
             // Never go to 0 volume in ultimate doom.
-            if vol > self.snd_sfx_volume - 15 {
-                vol = self.snd_sfx_volume - 15;
+            let mut d = approx_dist;
+            if d > S_CLIPPING_DIST {
+                d = S_CLIPPING_DIST;
             }
-            vol = 15 + ((self.snd_sfx_volume - 15) * ((S_CLIPPING_DIST - approx_dist) >> FRACBITS))
+            vol = 15 + ((self.snd_sfx_volume - 15) * ((S_CLIPPING_DIST - d) >> FRACBITS))
                 / S_ATTENUATOR;
         } else {
             vol = (self.snd_sfx_volume * ((S_CLIPPING_DIST - approx_dist) >> FRACBITS)) / S_ATTENUATOR;
@@ -718,11 +726,16 @@ impl Engine {
         if cnum < 0 {
             return;
         }
-        // Count it as a usefulness use, and cache it if not already cached.
-        if self.s_sfx[sfx].usefulness < 0 {
+        // Count it as a usefulness use (`usefulness++ < 0` -> 1), and cache
+        // it if not already cached.
+        let old = self.s_sfx[sfx].usefulness;
+        self.s_sfx[sfx].usefulness = old + 1;
+        if old < 0 {
+            self.s_sfx[sfx].usefulness = 1;
+        }
+        if self.s_sfx[sfx].lumpnum < 0 {
             self.s_sfx[sfx].lumpnum = self.i_get_sfx_lump_num(sfx);
         }
-        self.s_sfx[sfx].usefulness += 1;
         let handle = self.i_start_sound(sfx, cnum, volume, sep);
         self.channels[cnum as usize].handle = handle;
     }
@@ -840,6 +853,43 @@ impl Engine {
         if self.music_module {
             plat.music_poll();
         }
+    }
+
+    /// `S_Start` (s_sound.c:191): per-level startup — stop every playing
+    /// channel, un-pause, and change to the level's music (looping).
+    pub fn s_start(&mut self) {
+        // C loops `cnum < snd_channels`; the port's channel vector holds
+        // exactly that many entries once S_Init has run, and is empty in
+        // the unit-test engines, so bound by the vector's own length.
+        for cnum in 0..self.channels.len() {
+            if self.channels[cnum].sfxinfo.is_some() {
+                self.s_stop_channel(cnum);
+            }
+        }
+        self.mus_paused = false;
+        // C picks a song unconditionally, but the unit-test engines load a
+        // level before gameepisode/gamemap are set (both 0); there is no
+        // song to pick, so skip the change instead of feeding S_ChangeMusic
+        // a negative number (which I_Errors, as it would in C).
+        if self.gameepisode < 1 || self.gamemap < 1 {
+            return;
+        }
+        let mnum;
+        if self.gamemode == crate::stubs::MODE_COMMERCIAL {
+            // mus_runnin + gamemap - 1
+            mnum = 33 + self.gamemap - 1;
+        } else {
+            // spmus[] (s_sound.c:213): e3m4, e3m2, e3m3, e1m5, e2m7, e2m4,
+            // e2m6, e2m5, e1m9 (e4m1..e4m9).
+            const SPMUS: [i32; 9] = [22, 20, 21, 5, 16, 13, 15, 14, 9];
+            if self.gameepisode < 4 {
+                // mus_e1m1 + (gameepisode-1)*9 + gamemap-1
+                mnum = 1 + (self.gameepisode - 1) * 9 + self.gamemap - 1;
+            } else {
+                mnum = SPMUS[(self.gamemap - 1) as usize];
+            }
+        }
+        self.s_change_music(mnum, true);
     }
 
     /// `S_Shutdown` (s_sound.c): only reached from I_Error; both platform

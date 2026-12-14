@@ -7,8 +7,8 @@
 //! teleport line. Cross specials 39/97 teleport any thing; 125/126 only
 //! monsters (the port's cross gate already restricts those, like C's).
 //!
-//! C's `S_StartSound(fog, sfx_telept)` has no port counterpart and is not
-//! state-hashed, so it is elided.
+//! C's `S_StartSound(fog, sfx_telept)` follows each fog spawn (p_telept.c
+//! lines 113 and 119); the port makes the same calls.
 
 use crate::engine::Engine;
 use crate::info;

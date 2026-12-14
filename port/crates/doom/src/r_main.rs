@@ -126,7 +126,7 @@ impl Engine {
     pub fn r_point_to_angle2(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) -> u32 {
         self.viewx = x1;
         self.viewy = y1;
-        self.r_point_to_angle(x2, y2)
+        crate::tables_math::point_to_angle2(x1, y1, x2, y2)
     }
 
     /// `R_PointToDist` (r_main.c).

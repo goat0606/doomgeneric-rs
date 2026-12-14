@@ -597,6 +597,16 @@ impl Engine {
             MT_TFOG,
         );
         self.s_start_sound(fog as i32, info::sfx_telept);
+        // C spawns a second teleport fog at the NEW spot and starts the
+        // teleport sound from it too (p_mobj.c:409-412), with the fog's z
+        // taken from the destination subsector's sector floorheight.
+        let ss = self.r_point_in_subsector(self.level.as_ref().unwrap(), x, y);
+        let dest_floor = {
+            let lvl = self.level.as_ref().unwrap();
+            lvl.sectors[lvl.subsectors[ss as usize].sector.unwrap()].floorheight
+        };
+        let fog2 = self.p_spawn_mobj(x, y, dest_floor, MT_TFOG);
+        self.s_start_sound(fog2 as i32, info::sfx_telept);
         let z = if self.thinkers[mobj as usize].flags & MF_SPAWNCEILING != 0 {
             ONCEILINGZ
         } else {
