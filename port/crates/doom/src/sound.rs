@@ -474,7 +474,7 @@ impl Engine {
     pub fn s_update_sounds(&mut self) {
         self.i_update_sound();
         let listener = self.players[self.consoleplayer as usize].mo;
-        for cnum in 0..SND_CHANNELS {
+        for cnum in 0..self.channels.len() {
             let sfx = match self.channels[cnum].sfxinfo {
                 Some(s) => s,
                 None => continue,
@@ -532,7 +532,7 @@ impl Engine {
     /// `S_StopSound(origin)` (s_sound.c): stop the first channel playing a
     /// sound from this origin.
     pub fn s_stop_sound(&mut self, origin: i32) {
-        for i in 0..SND_CHANNELS {
+        for i in 0..self.channels.len() {
             if self.channels[i].sfxinfo.is_some() && self.channels[i].origin == origin {
                 self.s_stop_channel(i);
                 break;
@@ -545,8 +545,14 @@ impl Engine {
     /// channel whose priority does not outrank ours (stopped); -1 when
     /// every channel outranks it.
     fn s_get_channel(&mut self, origin: i32, sfx: usize) -> i32 {
+        // C always has `snd_channels` channels; the unit-test engines build
+        // an Engine without S_Init, so the channel vector is empty there.
+        if self.channels.is_empty() {
+            return -1;
+        }
+        let n = self.channels.len();
         let mut i = 0;
-        while i < SND_CHANNELS {
+        while i < n {
             if self.channels[i].sfxinfo.is_none() {
                 break;
             } else if origin != -1 && self.channels[i].origin == origin {
@@ -555,11 +561,11 @@ impl Engine {
             }
             i += 1;
         }
-        if i == SND_CHANNELS {
+        if i == n {
             // No free channel and no channel of this origin: look for a
             // lower priority to kick out.
             let mut j = 0;
-            while j < SND_CHANNELS {
+            while j < n {
                 if let Some(s) = self.channels[j].sfxinfo {
                     if S_SFX[s].1 >= S_SFX[sfx].1 {
                         break;
@@ -567,7 +573,7 @@ impl Engine {
                 }
                 j += 1;
             }
-            if j == SND_CHANNELS {
+            if j == n {
                 return -1;
             }
             self.s_stop_channel(j);
@@ -792,12 +798,22 @@ impl Engine {
     /// `S_Start` (s_sound.c:191): per-level startup — stop every playing
     /// channel, un-pause, and change to the level's music (looping).
     pub fn s_start(&mut self) {
-        for cnum in 0..SND_CHANNELS {
+        // C loops `cnum < snd_channels`; the port's channel vector holds
+        // exactly that many entries once S_Init has run, and is empty in
+        // the unit-test engines, so bound by the vector's own length.
+        for cnum in 0..self.channels.len() {
             if self.channels[cnum].sfxinfo.is_some() {
                 self.s_stop_channel(cnum);
             }
         }
         self.mus_paused = false;
+        // C picks a song unconditionally, but the unit-test engines load a
+        // level before gameepisode/gamemap are set (both 0); there is no
+        // song to pick, so skip the change instead of feeding S_ChangeMusic
+        // a negative number (which I_Errors, as it would in C).
+        if self.gameepisode < 1 || self.gamemap < 1 {
+            return;
+        }
         let mnum;
         if self.gamemode == crate::stubs::MODE_COMMERCIAL {
             // mus_runnin + gamemap - 1
