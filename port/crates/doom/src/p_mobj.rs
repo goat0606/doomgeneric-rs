@@ -149,6 +149,8 @@ impl Engine {
             self.iquehead = (self.iquehead + 1) & (ITEMQUESIZE - 1);
         }
         self.p_unset_thing_position(mobj);
+        // p_mobj.c:592 — stop any playing sound from this mobj.
+        self.s_stop_sound(mobj as i32);
         self.thinkers[i].is_mobj = false;
     }
 

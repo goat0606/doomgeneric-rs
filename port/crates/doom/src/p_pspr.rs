@@ -480,7 +480,7 @@ impl Engine {
     }
 
     /// `P_GunShot` (p_pspr.c).
-    fn p_gun_shot(&mut self, player: u32, accurate: bool, damage: i32, sfx: i32) {
+    fn p_gun_shot(&mut self, player: u32, accurate: bool, damage: i32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
         // ref P_GunShot rolls damage FIRST, then (if !accurate) the spread:
@@ -499,7 +499,6 @@ impl Engine {
             );
         }
         self.p_line_attack(mo, angle, MISSILERANGE, self.bulletslope, damage);
-        self.s_start_sound(p as i32, sfx);
     }
 
     /// `A_FirePistol` (p_pspr.c).
@@ -509,25 +508,27 @@ impl Engine {
         }
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        self.s_start_sound(mo as i32, info::sfx_pistol);
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_CLIP, 1);
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
         self.p_set_psprite(PS_FLASH, Some(flashstate));
         self.bulletslope = self.p_bullet_slope(mo);
-        self.p_gun_shot(player, self.players[p].refire == 0, 5, info::sfx_pistol);
+        self.p_gun_shot(player, self.players[p].refire == 0, 5);
     }
 
     /// `A_FireShotgun` (p_pspr.c).
     pub fn a_fire_shotgun(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        self.s_start_sound(mo as i32, info::sfx_shotgn);
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_SHELL, 1);
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
         self.p_set_psprite(PS_FLASH, Some(flashstate));
         self.bulletslope = self.p_bullet_slope(mo);
         for _ in 0..7 {
-            self.p_gun_shot(player, false, 5, info::sfx_shotgn);
+            self.p_gun_shot(player, false, 5);
         }
     }
 
@@ -535,6 +536,7 @@ impl Engine {
     pub fn a_fire_shotgun2(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        self.s_start_sound(mo as i32, info::sfx_dshtgn);
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_SHELL, 2);
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
@@ -549,12 +551,13 @@ impl Engine {
                 + ((self.random.p_random() - self.random.p_random()) << 5);
             self.p_line_attack(mo, angle, MISSILERANGE, slope, dmg);
         }
-        self.s_start_sound(p as i32, info::sfx_dshtgn);
     }
 
     /// `A_FireCGun` (p_pspr.c).
     pub fn a_fire_cgun(&mut self, player: u32) {
         let p = player as usize;
+        let mo = self.players[p].mo.unwrap() as u32;
+        self.s_start_sound(mo as i32, info::sfx_pistol);
         // ref re-checks ammo here: refire can re-enter without p_check_ammo
         let ammo = WEAPONINFO[self.players[p].readyweapon as usize].ammo;
         if self.players[p].ammo[ammo as usize] == 0 {
@@ -568,7 +571,7 @@ impl Engine {
         let offset = (st as i32) - (S_CHAIN1 as i32);
         self.p_set_psprite(PS_FLASH, Some(flashstate.wrapping_add(offset as u16)));
         self.bulletslope = self.p_bullet_slope(mo);
-        self.p_gun_shot(player, self.players[p].refire == 0, 5, info::sfx_pistol);
+        self.p_gun_shot(player, self.players[p].refire == 0, 5);
     }
 
     // ---- lights ----

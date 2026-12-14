@@ -27,6 +27,7 @@
 
 use crate::engine::Engine;
 use crate::game::{Thinker, TICRATE};
+use crate::info;
 use crate::p_inter::{
     IT_BLUESKULL, IT_BLUECARD, IT_REDSKULL, IT_REDCARD, IT_YELLOWSKULL, IT_YELLOWCARD,
 };
@@ -67,9 +68,19 @@ impl Engine {
                 if self.thinkers[ti].door_topcountdown == 0 {
                     let door_type = self.thinkers[ti].door_type;
                     match door_type {
-                        // time to go back down (sfx_bdcls / sfx_dorcls — elided)
-                        VLD_BLAZE_RAISE | VLD_NORMAL => self.thinkers[ti].door_direction = -1,
-                        VLD_CLOSE30THENOPEN => self.thinkers[ti].door_direction = 1,
+                        // time to go back down
+                        VLD_BLAZE_RAISE => {
+                            self.thinkers[ti].door_direction = -1;
+                            self.s_start_sound(self.sound_org_origin(sector), info::sfx_bdcls);
+                        }
+                        VLD_NORMAL => {
+                            self.thinkers[ti].door_direction = -1;
+                            self.s_start_sound(self.sound_org_origin(sector), info::sfx_dorcls);
+                        }
+                        VLD_CLOSE30THENOPEN => {
+                            self.thinkers[ti].door_direction = 1;
+                            self.s_start_sound(self.sound_org_origin(sector), info::sfx_doropn);
+                        }
                         _ => {}
                     }
                 }
@@ -81,7 +92,7 @@ impl Engine {
                     if self.thinkers[ti].door_type == VLD_RAISEIN5MINS {
                         self.thinkers[ti].door_direction = 1;
                         self.thinkers[ti].door_type = VLD_NORMAL;
-                        // sfx_doropn — elided
+                        self.s_start_sound(self.sound_org_origin(sector), info::sfx_doropn);
                     }
                 }
             }
@@ -95,8 +106,11 @@ impl Engine {
                 let res = self.t_move_plane(sector, speed, fh, false, 1, -1);
                 if res == RES_PASTDEST {
                     match door_type {
-                        // unlink and free (sfx_bdcls on the blaze path — elided)
-                        VLD_BLAZE_RAISE | VLD_BLAZE_CLOSE | VLD_NORMAL | VLD_CLOSE => {
+                        VLD_BLAZE_RAISE | VLD_BLAZE_CLOSE => {
+                            self.p_remove_door(i);
+                            self.s_start_sound(self.sound_org_origin(sector), info::sfx_bdcls);
+                        }
+                        VLD_NORMAL | VLD_CLOSE => {
                             self.p_remove_door(i);
                         }
                         VLD_CLOSE30THENOPEN => {
@@ -109,8 +123,10 @@ impl Engine {
                     match door_type {
                         // DO NOT GO BACK UP!
                         VLD_BLAZE_CLOSE | VLD_CLOSE => {}
-                        // sfx_doropn — elided
-                        _ => self.thinkers[ti].door_direction = 1,
+                        _ => {
+                            self.thinkers[ti].door_direction = 1;
+                            self.s_start_sound(self.sound_org_origin(sector), info::sfx_doropn);
+                        }
                     }
                 }
             }
@@ -183,32 +199,40 @@ impl Engine {
                     t.door_topheight = low - 4 * FRACUNIT;
                     t.door_direction = -1;
                     t.door_speed = VDOORSPEED * 4;
-                    // sfx_bdcls — elided
+                    self.s_start_sound(self.sound_org_origin(secnum), info::sfx_bdcls);
                 }
                 VLD_CLOSE => {
                     let low = self.p_find_lowest_ceiling_surrounding(secnum);
                     t.door_topheight = low - 4 * FRACUNIT;
                     t.door_direction = -1;
-                    // sfx_dorcls — elided
+                    self.s_start_sound(self.sound_org_origin(secnum), info::sfx_dorcls);
                 }
                 VLD_CLOSE30THENOPEN => {
                     t.door_topheight =
                         self.level.as_ref().unwrap().sectors[secnum].ceilingheight;
                     t.door_direction = -1;
-                    // sfx_dorcls — elided
+                    self.s_start_sound(self.sound_org_origin(secnum), info::sfx_dorcls);
                 }
                 VLD_BLAZE_RAISE | VLD_BLAZE_OPEN => {
                     t.door_direction = 1;
                     let low = self.p_find_lowest_ceiling_surrounding(secnum);
                     t.door_topheight = low - 4 * FRACUNIT;
                     t.door_speed = VDOORSPEED * 4;
-                    // sfx_bdopn when topheight != ceilingheight — elided
+                    if t.door_topheight
+                        != self.level.as_ref().unwrap().sectors[secnum].ceilingheight
+                    {
+                        self.s_start_sound(self.sound_org_origin(secnum), info::sfx_bdopn);
+                    }
                 }
                 VLD_NORMAL | VLD_OPEN => {
                     t.door_direction = 1;
                     let low = self.p_find_lowest_ceiling_surrounding(secnum);
                     t.door_topheight = low - 4 * FRACUNIT;
-                    // sfx_doropn when topheight != ceilingheight — elided
+                    if t.door_topheight
+                        != self.level.as_ref().unwrap().sectors[secnum].ceilingheight
+                    {
+                        self.s_start_sound(self.sound_org_origin(secnum), info::sfx_doropn);
+                    }
                 }
                 _ => {}
             }
@@ -234,7 +258,7 @@ impl Engine {
                     && self.players[p].cards[IT_BLUESKULL as usize] == 0
                 {
                     self.players[p].message = Some(PD_BLUEO.to_string());
-                    // sfx_oof — elided
+                    self.s_start_sound(-1, info::sfx_oof);
                     return false;
                 }
             }
@@ -244,6 +268,7 @@ impl Engine {
                     && self.players[p].cards[IT_REDSKULL as usize] == 0
                 {
                     self.players[p].message = Some(PD_REDO.to_string());
+                    self.s_start_sound(-1, info::sfx_oof);
                     return false;
                 }
             }
@@ -253,6 +278,7 @@ impl Engine {
                     && self.players[p].cards[IT_YELLOWSKULL as usize] == 0
                 {
                     self.players[p].message = Some(PD_YELLOWO.to_string());
+                    self.s_start_sound(-1, info::sfx_oof);
                     return false;
                 }
             }
@@ -279,7 +305,7 @@ impl Engine {
                     && self.players[p].cards[IT_BLUESKULL as usize] == 0
                 {
                     self.players[p].message = Some(PD_BLUEK.to_string());
-                    // sfx_oof — elided
+                    self.s_start_sound(-1, info::sfx_oof);
                     return;
                 }
             }
@@ -293,6 +319,7 @@ impl Engine {
                     && self.players[p].cards[IT_YELLOWSKULL as usize] == 0
                 {
                     self.players[p].message = Some(PD_YELLOWK.to_string());
+                    self.s_start_sound(-1, info::sfx_oof);
                     return;
                 }
             }
@@ -306,6 +333,7 @@ impl Engine {
                     && self.players[p].cards[IT_REDSKULL as usize] == 0
                 {
                     self.players[p].message = Some(PD_REDK.to_string());
+                    self.s_start_sound(-1, info::sfx_oof);
                     return;
                 }
             }
@@ -369,7 +397,11 @@ impl Engine {
             }
         }
 
-        // (C's sound switch — sfx_bdopn / sfx_doropn — elided.)
+        // for proper sound
+        match special {
+            117 | 118 => self.s_start_sound(self.sound_org_origin(sec), info::sfx_bdopn),
+            _ => self.s_start_sound(self.sound_org_origin(sec), info::sfx_doropn),
+        }
 
         // new door thinker
         let idx = self.thinkers.len() as u32;

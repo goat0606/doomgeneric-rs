@@ -10,7 +10,7 @@ use crate::engine::Engine;
 use crate::m_fixed::{fixed_div, fixed_mul};
 use crate::p_setup::{Level, NF_SUBSECTOR};
 use crate::tables::FINETANGENT;
-use crate::tables_math::{finesine, finecosine, slope_div, ANG90, FINEANGLES, FINEMASK};
+use crate::tables_math::{finesine, finecosine, ANG90, FINEANGLES, FINEMASK};
 
 /// `FIELDOFVIEW` (r_main.c).
 pub const FIELDOFVIEW: i32 = 2048;
@@ -64,39 +64,13 @@ impl Engine {
         nodenum & !NF_SUBSECTOR as u32
     }
 
-    /// `R_PointToAngle` (r_main.c): angle from the view origin to (x, y).
-    pub fn r_point_to_angle(&self, x: i32, y: i32) -> u32 {
-        let mut x = x.wrapping_sub(self.viewx);
-        let mut y = y.wrapping_sub(self.viewy);
-        if x == 0 && y == 0 {
-            return 0;
-        }
-        let mut angle = 0u32;
-        if x >= 0 {
-            if y >= 0 {
-                x = -x;
-                y = -y;
-                angle = slope_div(y as u32, x as u32);
-            } else {
-                angle = slope_div(y as u32, x as u32) + FINEANGLES as u32 / 2;
-            }
-        } else {
-            if y >= 0 {
-                y = -y;
-                angle = slope_div(y as u32, x as u32) + FINEANGLES as u32 / 2;
-            } else {
-                x = -x;
-                angle = slope_div(y as u32, x as u32) + FINEANGLES as u32;
-            }
-        }
-        angle
-    }
-
-    /// `R_PointToAngle2` (r_main.c).
+    /// `R_PointToAngle2` (r_main.c): delegates to the math-verified
+    /// [`point_to_angle2`][crate::tables_math::point_to_angle2] — the same
+    /// implementation the `math` check exercises.
     pub fn r_point_to_angle2(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) -> u32 {
         self.viewx = x1;
         self.viewy = y1;
-        self.r_point_to_angle(x2, y2)
+        crate::tables_math::point_to_angle2(x1, y1, x2, y2)
     }
 
     /// `R_PointToDist` (r_main.c).

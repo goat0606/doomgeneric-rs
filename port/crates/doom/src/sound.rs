@@ -214,6 +214,36 @@ pub const S_STEREO_SWING: i32 = 96 * crate::p_setup::FRACUNIT;
 /// `NORM_SEP` — the separation of a sound with no origin.
 pub const NORM_SEP: i32 = 128;
 
+/// Origins for sector `soundorg` (the C passes `&sector->soundorg`, a
+/// `degenmobj_t*`). The port encodes them as `SOUNDBASE + sector index`,
+/// above every thinker id, and resolves their position through the level's
+/// sectors instead of the thinkers array.
+pub const SOUNDBASE: i32 = 1 << 20;
+
+impl Engine {
+    /// The sound origin id of a sector's `soundorg`.
+    pub fn sound_org_origin(&self, sector: usize) -> i32 {
+        SOUNDBASE + sector as i32
+    }
+
+    /// The (x, y) of a sound origin: a thinker's position, or the sector's
+    /// `soundorg` for `SOUNDBASE`-encoded origins.
+    pub fn sound_origin_xy(&self, origin: i32) -> (i32, i32) {
+        if origin >= SOUNDBASE {
+            let sec = (origin - SOUNDBASE) as usize;
+            if let Some(lvl) = self.level.as_ref() {
+                if let Some(s) = lvl.sectors.get(sec) {
+                    return (s.soundorg_x, s.soundorg_y);
+                }
+            }
+            (0, 0)
+        } else {
+            let t = &self.thinkers[origin as usize];
+            (t.x, t.y)
+        }
+    }
+}
+
 impl Engine {
     /// `I_InitSound(use_sfx_prefix)` (i_sound.c): pick the sfx module via
     /// the device list, then the music module unconditionally.
@@ -482,7 +512,8 @@ impl Engine {
     }
 
     /// `S_StopChannel(cnum)` (s_sound.c): stop the sound if nothing else is
-    /// playing it, then drop the reference and decrement `usefulness`.
+    /// playing it, then degrade usefulness and drop the reference — the C
+    /// decrements `usefulness` unconditionally.
     fn s_stop_channel(&mut self, cnum: usize) {
         let sfx = match self.channels[cnum].sfxinfo {
             Some(s) => s,
@@ -493,17 +524,9 @@ impl Engine {
             self.i_stop_sound(handle);
         }
         // Check to see if other channels are playing the same sound.
-        let mut shared = false;
-        for i in 0..SND_CHANNELS {
-            if cnum != i && self.channels[i].sfxinfo == Some(sfx) {
-                shared = true;
-                break;
-            }
-        }
-        if !shared {
-            self.s_sfx[sfx].usefulness -= 1;
-            self.channels[cnum].sfxinfo = None;
-        }
+        // (The C breaks out of this loop but decrements anyway.)
+        self.s_sfx[sfx].usefulness -= 1;
+        self.channels[cnum].sfxinfo = None;
     }
 
     /// `S_StopSound(origin)` (s_sound.c): stop the first channel playing a
@@ -517,53 +540,38 @@ impl Engine {
         }
     }
 
-    /// `S_GetChannel(origin, sfxinfo)` (s_sound.c): a free channel, else one
-    /// playing this origin's sound, else one playing this sfx, else the
-    /// least interesting sound; -1 when every channel outranks it.
+    /// `S_GetChannel(origin, sfx)` (s_sound.c:262): a free channel, else
+    /// one playing this origin's sound (stopped first), else the first
+    /// channel whose priority does not outrank ours (stopped); -1 when
+    /// every channel outranks it.
     fn s_get_channel(&mut self, origin: i32, sfx: usize) -> i32 {
         let mut i = 0;
-        while i < SND_CHANNELS && self.channels[i].sfxinfo.is_some() {
+        while i < SND_CHANNELS {
+            if self.channels[i].sfxinfo.is_none() {
+                break;
+            } else if origin != -1 && self.channels[i].origin == origin {
+                self.s_stop_channel(i);
+                break;
+            }
             i += 1;
         }
         if i == SND_CHANNELS {
-            // No free channel: reuse one playing this origin's sound.
+            // No free channel and no channel of this origin: look for a
+            // lower priority to kick out.
             let mut j = 0;
             while j < SND_CHANNELS {
-                if origin != -1 && self.channels[j].origin == origin {
-                    self.s_stop_channel(j);
-                    i = j;
-                    break;
+                if let Some(s) = self.channels[j].sfxinfo {
+                    if S_SFX[s].1 >= S_SFX[sfx].1 {
+                        break;
+                    }
                 }
-                j += 1;
-            }
-        }
-        if i == SND_CHANNELS {
-            // Still none: a channel already playing this sfx, else the
-            // first whose priority does not outrank ours.
-            let mut j = 0;
-            while j < SND_CHANNELS && self.channels[j].sfxinfo != Some(sfx) {
                 j += 1;
             }
             if j == SND_CHANNELS {
-                let mut best = None;
-                for k in 0..SND_CHANNELS {
-                    if let Some(s) = self.channels[k].sfxinfo {
-                        if S_SFX[s].1 >= S_SFX[sfx].1 {
-                            best = Some(k);
-                            break;
-                        }
-                    }
-                }
-                match best {
-                    None => return -1,
-                    Some(k) => {
-                        i = k;
-                        self.s_stop_channel(k);
-                    }
-                }
-            } else {
-                i = j;
+                return -1;
             }
+            self.s_stop_channel(j);
+            i = j;
         }
         self.channels[i].sfxinfo = Some(sfx);
         self.channels[i].origin = origin;
@@ -577,10 +585,7 @@ impl Engine {
             let l = &self.thinkers[listener];
             (l.x, l.y, l.angle)
         };
-        let (sx, sy) = {
-            let s = &self.thinkers[source];
-            (s.x, s.y)
-        };
+        let (sx, sy) = self.sound_origin_xy(source as i32);
         let adx = (lx - sx).abs();
         let ady = (ly - sy).abs();
         let approx_dist = adx + ady - (adx.min(ady) >> 1);
@@ -589,7 +594,8 @@ impl Engine {
             return (volume, 0, false);
         }
         let mut angle = self.r_point_to_angle2(lx, ly, sx, sy);
-        if (angle as i32) > langle {
+        // angle_t is unsigned: compare as u32, as the C does.
+        if angle > langle as u32 {
             angle = angle.wrapping_sub(langle as u32);
         } else {
             angle = angle.wrapping_add(0xffff_ffffu32.wrapping_sub(langle as u32));
@@ -601,10 +607,11 @@ impl Engine {
             vol = self.snd_sfx_volume;
         } else if self.gamemap == 8 {
             // Never go to 0 volume in ultimate doom.
-            if vol > self.snd_sfx_volume - 15 {
-                vol = self.snd_sfx_volume - 15;
+            let mut d = approx_dist;
+            if d > S_CLIPPING_DIST {
+                d = S_CLIPPING_DIST;
             }
-            vol = 15 + ((self.snd_sfx_volume - 15) * ((S_CLIPPING_DIST - approx_dist) >> FRACBITS))
+            vol = 15 + ((self.snd_sfx_volume - 15) * ((S_CLIPPING_DIST - d) >> FRACBITS))
                 / S_ATTENUATOR;
         } else {
             vol = (self.snd_sfx_volume * ((S_CLIPPING_DIST - approx_dist) >> FRACBITS)) / S_ATTENUATOR;
@@ -637,9 +644,9 @@ impl Engine {
             volume = vol;
             sep = sp;
             // A sound at the listener's own position is never off-centre.
-            if self.thinkers[origin as usize].x == self.thinkers[mo.unwrap() as usize].x
-                && self.thinkers[origin as usize].y == self.thinkers[mo.unwrap() as usize].y
-            {
+            let (ox, oy) = self.sound_origin_xy(origin);
+            let (mx, my) = self.sound_origin_xy(mo.unwrap() as i32);
+            if ox == mx && oy == my {
                 sep = NORM_SEP;
             }
             if !rc {
@@ -653,11 +660,16 @@ impl Engine {
         if cnum < 0 {
             return;
         }
-        // Count it as a usefulness use, and cache it if not already cached.
-        if self.s_sfx[sfx].usefulness < 0 {
+        // Count it as a usefulness use (`usefulness++ < 0` -> 1), and cache
+        // it if not already cached.
+        let old = self.s_sfx[sfx].usefulness;
+        self.s_sfx[sfx].usefulness = old + 1;
+        if old < 0 {
+            self.s_sfx[sfx].usefulness = 1;
+        }
+        if self.s_sfx[sfx].lumpnum < 0 {
             self.s_sfx[sfx].lumpnum = self.i_get_sfx_lump_num(sfx);
         }
-        self.s_sfx[sfx].usefulness += 1;
         let handle = self.i_start_sound(sfx, cnum, volume, sep);
         self.channels[cnum as usize].handle = handle;
     }
@@ -775,6 +787,33 @@ impl Engine {
         if self.music_module {
             plat.music_poll();
         }
+    }
+
+    /// `S_Start` (s_sound.c:191): per-level startup — stop every playing
+    /// channel, un-pause, and change to the level's music (looping).
+    pub fn s_start(&mut self) {
+        for cnum in 0..SND_CHANNELS {
+            if self.channels[cnum].sfxinfo.is_some() {
+                self.s_stop_channel(cnum);
+            }
+        }
+        self.mus_paused = false;
+        let mnum;
+        if self.gamemode == crate::stubs::MODE_COMMERCIAL {
+            // mus_runnin + gamemap - 1
+            mnum = 33 + self.gamemap - 1;
+        } else {
+            // spmus[] (s_sound.c:213): e3m4, e3m2, e3m3, e1m5, e2m7, e2m4,
+            // e2m6, e2m5, e1m9 (e4m1..e4m9).
+            const SPMUS: [i32; 9] = [22, 20, 21, 5, 16, 13, 15, 14, 9];
+            if self.gameepisode < 4 {
+                // mus_e1m1 + (gameepisode-1)*9 + gamemap-1
+                mnum = 1 + (self.gameepisode - 1) * 9 + self.gamemap - 1;
+            } else {
+                mnum = SPMUS[(self.gamemap - 1) as usize];
+            }
+        }
+        self.s_change_music(mnum, true);
     }
 
     /// `S_Shutdown` (s_sound.c): only reached from I_Error; both platform
