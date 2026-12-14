@@ -37,6 +37,20 @@ pub const MUS_INTROA: i32 = 32;
 pub const MUS_DM2TTL: i32 = 66;
 pub const NUMMUSIC: i32 = 68;
 
+// Level / episode music numbers used by S_Start (s_sound.c:191). Each value
+// is the index of the matching name in S_MUSIC_NAMES above.
+pub const MUS_E1M1: i32 = 1;
+pub const MUS_E1M5: i32 = 5;
+pub const MUS_E1M9: i32 = 9;
+pub const MUS_E2M4: i32 = 13;
+pub const MUS_E2M5: i32 = 14;
+pub const MUS_E2M6: i32 = 15;
+pub const MUS_E2M7: i32 = 16;
+pub const MUS_E3M2: i32 = 20;
+pub const MUS_E3M3: i32 = 21;
+pub const MUS_E3M4: i32 = 22;
+pub const MUS_RUNNIN: i32 = 33;
+
 /// NUMSFX: the count of `sfx_` enum members in sounds.h. Only used for the
 /// (unobservable) S_sfx init loop and `Snd_CacheSounds`'s argument.
 pub const NUMSFX: i32 = 109;
@@ -80,7 +94,9 @@ pub struct Channel {
     /// [`S_SFX`] / [`Engine::s_sfx`].
     pub sfxinfo: Option<usize>,
     pub handle: i32,
-    /// `origin` — the mobj id that started the sound, -1 for NULL.
+    /// `origin` — the sound origin id: a thinker (mobj) index, -1 for NULL,
+    /// or a sector `soundorg` encoded as `-2 - sector index` (see the
+    /// `origin_xy` helper in this module).
     pub origin: i32,
 }
 
@@ -307,6 +323,37 @@ impl Engine {
         self.s_change_music(m_id, false);
     }
 
+    /// `S_Start` (s_sound.c:191): per-level startup. Kills every playing
+    /// sound, clears `mus_paused`, then changes to the level's music. Called
+    /// from `P_SetupLevel` ("Make sure all sounds are stopped before
+    /// Z_FreeTags"), before the map is loaded.
+    pub fn s_start(&mut self) {
+        // kill all playing sounds at start of level
+        for cnum in 0..self.channels.len() {
+            if self.channels[cnum].sfxinfo.is_some() {
+                self.s_stop_channel(cnum);
+            }
+        }
+        // start new music for the level
+        self.mus_paused = false;
+        let mnum;
+        if self.gamemode == crate::stubs::MODE_COMMERCIAL {
+            mnum = MUS_RUNNIN + self.gamemap - 1;
+        } else {
+            // spmus: the shareware hidden fourth-episode music table.
+            const SPMUS: [i32; 9] = [
+                MUS_E3M4, MUS_E3M2, MUS_E3M3, MUS_E1M5, MUS_E2M7,
+                MUS_E2M4, MUS_E2M6, MUS_E2M5, MUS_E1M9,
+            ];
+            if self.gameepisode < 4 {
+                mnum = MUS_E1M1 + (self.gameepisode - 1) * 9 + self.gamemap - 1;
+            } else {
+                mnum = SPMUS[(self.gamemap - 1) as usize];
+            }
+        }
+        self.s_change_music(mnum, true);
+    }
+
     /// `S_ChangeMusic(musicnum, looping)` (s_sound.c:590): the intro swap,
     /// the same-song early return, the stop-old, the lump cache, then
     /// `I_RegisterSong` (**A mreg**) and `I_PlaySong` (**A mplay**).
@@ -358,22 +405,25 @@ impl Engine {
         self.mus_playing = Some(idx);
     }
 
-    /// `I_RegisterSong` (i_sound.c): the module's RegisterSong, or 0.
+    /// `I_RegisterSong` (i_sound.c): the module's RegisterSong, or 0. The C
+    /// guards on `music_module != NULL` before touching it (i_sound.c:348), so
+    /// check the flag first — a platform-less engine (unit tests) must not
+    /// trip the `plat!` expect when music is off.
     pub fn i_register_song(&mut self, data: &[u8]) -> usize {
-        let plat = crate::plat!(self);
-        if self.music_module {
-            plat.music_register_song(data)
-        } else {
-            0
+        if !self.music_module {
+            return 0;
         }
+        let plat = crate::plat!(self);
+        plat.music_register_song(data)
     }
 
-    /// `I_PlaySong` (i_sound.c).
+    /// `I_PlaySong` (i_sound.c). Guard on the module flag first (i_sound.c:368).
     pub fn i_play_song(&mut self, handle: usize, looping: bool) {
-        let plat = crate::plat!(self);
-        if self.music_module {
-            plat.music_play_song(handle, looping);
+        if !self.music_module {
+            return;
         }
+        let plat = crate::plat!(self);
+        plat.music_play_song(handle, looping);
     }
 
     /// `S_StopMusic` (s_sound.c): resume-if-paused, stop, unregister,
@@ -470,8 +520,9 @@ impl Engine {
             let origin = self.channels[cnum].origin;
             // If the source is not the viewer, calculate 3D effects.
             if origin != -1 && listener.map(|l| l as i32) != Some(origin) {
+                let (sx, sy) = self.origin_xy(origin);
                 let (vol, sp, audible) =
-                    self.s_adjust_sound_params(listener.unwrap() as usize, origin as usize, volume);
+                    self.s_adjust_sound_params(listener.unwrap() as usize, sx, sy, volume);
                 if !audible {
                     self.s_stop_channel(cnum);
                 } else {
@@ -492,18 +543,14 @@ impl Engine {
         if self.i_sound_is_playing(handle) {
             self.i_stop_sound(handle);
         }
-        // Check to see if other channels are playing the same sound.
-        let mut shared = false;
-        for i in 0..SND_CHANNELS {
-            if cnum != i && self.channels[i].sfxinfo == Some(sfx) {
-                shared = true;
-                break;
-            }
-        }
-        if !shared {
-            self.s_sfx[sfx].usefulness -= 1;
-            self.channels[cnum].sfxinfo = None;
-        }
+        // The C loops to see whether other channels share this sound, then
+        // degrades usefulness and clears sfxinfo UNCONDITIONALLY — the check's
+        // result is discarded (s_sound.c:168-182). Mirror that exactly. An
+        // earlier port guarded on !shared, which left a stopped channel's
+        // sfxinfo set whenever the sound was shared, so S_GetChannel kept
+        // seeing that channel as occupied and diverged on later allocations.
+        self.s_sfx[sfx].usefulness -= 1;
+        self.channels[cnum].sfxinfo = None;
     }
 
     /// `S_StopSound(origin)` (s_sound.c): stop the first channel playing a
@@ -517,69 +564,84 @@ impl Engine {
         }
     }
 
-    /// `S_GetChannel(origin, sfxinfo)` (s_sound.c): a free channel, else one
-    /// playing this origin's sound, else one playing this sfx, else the
-    /// least interesting sound; -1 when every channel outranks it.
+    /// `S_GetChannel(origin, sfxinfo)` (s_sound.c:262): the first open
+    /// channel, else the first playing this origin's sound (stopped and
+    /// reused) — both decided in a single left-to-right scan, exactly as the
+    /// C. When every channel is busy, kick out the first sound whose
+    /// priority does not outrank ours; -1 when there is none.
     fn s_get_channel(&mut self, origin: i32, sfx: usize) -> i32 {
-        let mut i = 0;
-        while i < SND_CHANNELS && self.channels[i].sfxinfo.is_some() {
-            i += 1;
-        }
-        if i == SND_CHANNELS {
-            // No free channel: reuse one playing this origin's sound.
-            let mut j = 0;
-            while j < SND_CHANNELS {
-                if origin != -1 && self.channels[j].origin == origin {
-                    self.s_stop_channel(j);
-                    i = j;
-                    break;
-                }
-                j += 1;
+        // Find an open channel, or one playing this origin's sound.
+        let mut cnum = SND_CHANNELS;
+        for i in 0..SND_CHANNELS {
+            if self.channels[i].sfxinfo.is_none() {
+                // an open channel
+                cnum = i;
+                break;
+            } else if origin != -1 && self.channels[i].origin == origin {
+                // this origin's sound: stop it and reuse the channel
+                self.s_stop_channel(i);
+                cnum = i;
+                break;
             }
         }
-        if i == SND_CHANNELS {
-            // Still none: a channel already playing this sfx, else the
-            // first whose priority does not outrank ours.
-            let mut j = 0;
-            while j < SND_CHANNELS && self.channels[j].sfxinfo != Some(sfx) {
-                j += 1;
-            }
-            if j == SND_CHANNELS {
-                let mut best = None;
-                for k in 0..SND_CHANNELS {
-                    if let Some(s) = self.channels[k].sfxinfo {
-                        if S_SFX[s].1 >= S_SFX[sfx].1 {
-                            best = Some(k);
-                            break;
-                        }
+        // None available: look for a lower-priority sound to kick out.
+        if cnum == SND_CHANNELS {
+            for i in 0..SND_CHANNELS {
+                if let Some(s) = self.channels[i].sfxinfo {
+                    if S_SFX[s].1 >= S_SFX[sfx].1 {
+                        cnum = i;
+                        break;
                     }
                 }
-                match best {
-                    None => return -1,
-                    Some(k) => {
-                        i = k;
-                        self.s_stop_channel(k);
-                    }
-                }
-            } else {
-                i = j;
             }
+            if cnum == SND_CHANNELS {
+                // No lower priority. Sorry, Charlie.
+                return -1;
+            }
+            // Kick out the lower-priority sound.
+            self.s_stop_channel(cnum);
         }
-        self.channels[i].sfxinfo = Some(sfx);
-        self.channels[i].origin = origin;
-        i as i32
+        let c = &mut self.channels[cnum];
+        c.sfxinfo = Some(sfx);
+        c.origin = origin;
+        cnum as i32
+    }
+
+    /// Resolve a sound `origin` id to a position. This mirrors the C, where
+    /// `S_StartSound` takes a `void *origin` that is either an `mobj_t *`, a
+    /// sector's `degenmobj_t soundorg`, or NULL:
+    /// `origin >= 0` is a thinker (mobj) index; `origin == -1` is NULL
+    /// (callers test for it before calling this); `origin < -1` encodes a
+    /// sector's `soundorg` with `sector index = -2 - origin`. The C casts
+    /// `(mobj_t *)&sector->soundorg` and reads `->x`/`->y`, which is sound
+    /// because `degenmobj_t` and `mobj_t` share the leading `thinker, x, y, z`
+    /// layout — so the soundorg's x/y are exactly what the sound code reads.
+    fn origin_xy(&self, origin: i32) -> (i32, i32) {
+        if origin >= 0 {
+            let t = &self.thinkers[origin as usize];
+            (t.x, t.y)
+        } else {
+            // The live sector data (with soundorg) lives in the loaded Level,
+            // not the state-hash `self.sectors` view.
+            let sec = &self.level.as_ref().unwrap().sectors[(-2 - origin) as usize];
+            (sec.soundorg_x, sec.soundorg_y)
+        }
+    }
+
+    /// Encode a sector's `soundorg` as a sound `origin` id (see the
+    /// `origin_xy` helper in this module).
+    pub fn sector_origin(sector: usize) -> i32 {
+        -2 - sector as i32
     }
 
     /// `S_AdjustSoundParams(listener, source, &vol, &sep)` (s_sound.c):
     /// distance culling, then the stereo swing and the distance attenuation.
-    fn s_adjust_sound_params(&mut self, listener: usize, source: usize, volume: i32) -> (i32, i32, bool) {
+    /// The source is passed as an already-resolved position `(sx, sy)` because
+    /// the origin may be a sector's `soundorg` rather than a thinker mobj.
+    fn s_adjust_sound_params(&mut self, listener: usize, sx: i32, sy: i32, volume: i32) -> (i32, i32, bool) {
         let (lx, ly, langle) = {
             let l = &self.thinkers[listener];
             (l.x, l.y, l.angle)
-        };
-        let (sx, sy) = {
-            let s = &self.thinkers[source];
-            (s.x, s.y)
         };
         let adx = (lx - sx).abs();
         let ady = (ly - sy).abs();
@@ -633,13 +695,16 @@ impl Engine {
         let mo = self.players[self.consoleplayer as usize].mo;
         let mut sep = NORM_SEP;
         if origin != -1 && mo.map(|m| m as i32) != Some(origin) {
-            let (vol, sp, rc) = self.s_adjust_sound_params(mo.unwrap() as usize, origin as usize, volume);
+            let (sx, sy) = self.origin_xy(origin);
+            let (vol, sp, rc) = self.s_adjust_sound_params(mo.unwrap() as usize, sx, sy, volume);
             volume = vol;
             sep = sp;
             // A sound at the listener's own position is never off-centre.
-            if self.thinkers[origin as usize].x == self.thinkers[mo.unwrap() as usize].x
-                && self.thinkers[origin as usize].y == self.thinkers[mo.unwrap() as usize].y
-            {
+            let (mx, my) = {
+                let m = &self.thinkers[mo.unwrap() as usize];
+                (m.x, m.y)
+            };
+            if sx == mx && sy == my {
                 sep = NORM_SEP;
             }
             if !rc {
