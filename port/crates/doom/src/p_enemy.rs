@@ -1062,7 +1062,7 @@ impl Engine {
         let mo = self.p_spawn_missile(actor, target, MT_FATSHOT);
         self.thinkers[mo as usize].angle += FATSPREAD;
         let an = self.thinkers[mo as usize].angle >> ANGLETOFINESHIFT;
-        let speed = MOBJINFO[self.thinkers[mo as usize].type_ as usize].speed;
+        let speed = self.mobj_speed[self.thinkers[mo as usize].type_ as usize];
         self.thinkers[mo as usize].momx = fixed_mul(speed, finecosine(an));
         self.thinkers[mo as usize].momy = fixed_mul(speed, finesine(an));
     }
@@ -1076,7 +1076,7 @@ impl Engine {
         let mo = self.p_spawn_missile(actor, target, MT_FATSHOT);
         self.thinkers[mo as usize].angle -= FATSPREAD * 2;
         let an = self.thinkers[mo as usize].angle >> ANGLETOFINESHIFT;
-        let speed = MOBJINFO[self.thinkers[mo as usize].type_ as usize].speed;
+        let speed = self.mobj_speed[self.thinkers[mo as usize].type_ as usize];
         self.thinkers[mo as usize].momx = fixed_mul(speed, finecosine(an));
         self.thinkers[mo as usize].momy = fixed_mul(speed, finesine(an));
     }
@@ -1088,13 +1088,13 @@ impl Engine {
         let mo = self.p_spawn_missile(actor, target, MT_FATSHOT);
         self.thinkers[mo as usize].angle -= FATSPREAD / 2;
         let an = self.thinkers[mo as usize].angle >> ANGLETOFINESHIFT;
-        let speed = MOBJINFO[self.thinkers[mo as usize].type_ as usize].speed;
+        let speed = self.mobj_speed[self.thinkers[mo as usize].type_ as usize];
         self.thinkers[mo as usize].momx = fixed_mul(speed, finecosine(an));
         self.thinkers[mo as usize].momy = fixed_mul(speed, finesine(an));
         let mo = self.p_spawn_missile(actor, target, MT_FATSHOT);
         self.thinkers[mo as usize].angle += FATSPREAD / 2;
         let an = self.thinkers[mo as usize].angle >> ANGLETOFINESHIFT;
-        let speed = MOBJINFO[self.thinkers[mo as usize].type_ as usize].speed;
+        let speed = self.mobj_speed[self.thinkers[mo as usize].type_ as usize];
         self.thinkers[mo as usize].momx = fixed_mul(speed, finecosine(an));
         self.thinkers[mo as usize].momy = fixed_mul(speed, finesine(an));
     }
@@ -1414,7 +1414,7 @@ impl Engine {
         // C: newmobj->reactiontime = ((targ->y - mo->y)/newmobj->momy) / newmobj->state->tics;
         // -- PLAIN divisions, the STATE's tics (not the mobj countdown), no zero guard.
         let momy = self.thinkers[newmobj as usize].momy;
-        let state_tics = STATES[self.thinkers[newmobj as usize].state as usize].tics;
+        let state_tics = self.state_tics[self.thinkers[newmobj as usize].state as usize];
         self.thinkers[newmobj as usize].reactiontime =
             (self.thinkers[targ as usize].y.wrapping_sub(self.thinkers[mo as usize].y) / momy)
                 / state_tics;
@@ -1600,10 +1600,11 @@ impl Engine {
                 let p = self.thinkers[mobj as usize].player.unwrap();
                 self.a_fire_cgun(p);
             }
-            Action::A_BFGSpray => {
-                let p = self.thinkers[mobj as usize].player.unwrap();
-                self.a_bfg_spray(p);
-            }
+            // A_BFGSpray is the BFG ball's S_BFGLAND3 action. The C passes the
+            // BALL mobj: A_BFGSpray reads mo->target (the missile's originator),
+            // never mo->player -- a missile has no .player, so the old
+            // .player.unwrap() panicked here whenever a BFG ball landed.
+            Action::A_BFGSpray => self.a_bfg_spray(mobj),
             Action::A_BFGsound => {
                 let p = self.thinkers[mobj as usize].player.unwrap();
                 self.a_bfg_sound(p);

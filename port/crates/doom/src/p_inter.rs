@@ -103,7 +103,7 @@ impl Engine {
         } else {
             num = CLIPAMMO[ammo as usize] / 2;
         }
-        if self.gameskill == 1 || self.gameskill == 5 {
+        if self.gameskill == 0 || self.gameskill == 4 {
             // sk_baby / sk_nightmare
             num <<= 1;
         }
@@ -644,7 +644,7 @@ impl Engine {
             self.p_drop_weapon(tp);
             if tp as i32 == self.consoleplayer && self.automapactive {
                 // Don't die in the automap: switch view prior to dying.
-                // AM_Stop is task 1771.
+                self.am_stop();
             }
         }
         let info = &MOBJINFO[type_ as usize];
@@ -706,7 +706,7 @@ impl Engine {
         }
         let player = self.thinkers[ti].player;
         let mut damage = damage;
-        if player.is_some() && self.gameskill == 1 {
+        if player.is_some() && self.gameskill == 0 {
             // sk_baby: take half damage in trainer mode.
             damage >>= 1;
         }

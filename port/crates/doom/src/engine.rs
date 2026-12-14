@@ -91,6 +91,10 @@ pub struct Engine {
     pub gameskill: i32,
     /// `fastparm` (g_game.c): the -fast cheat / skill default.
     pub fastparm: bool,
+    /// `states[].tics` and `mobjinfo[].speed` as G_InitNew's -fast / nightmare
+    /// adjustment mutates them (the const tables hold the initial values).
+    pub state_tics: Vec<i32>,
+    pub mobj_speed: Vec<i32>,
     pub gameepisode: i32,
     pub gamemap: i32,
     pub paused: bool,
@@ -295,6 +299,24 @@ pub struct Engine {
     pub bfgedition: bool,
     /// am_map.c's `automapactive` (false) — read by the state hash.
     pub automapactive: bool,
+    /// am_map.c's `stopped` (AM_Start/AM_Stop) — tracks whether the automap
+    /// was torn down, so a re-enter can call AM_Stop first (am_map.c:554).
+    pub am_stopped: bool,
+    /// am_map.c's `followplayer` (init 1, am_map.c:264): whether the automap
+    /// follows the player. Toggled by the follow key; it decides whether the
+    /// arrow keys pan the map (false) or fall through to player movement
+    /// (true), so it changes which keydowns AM_Responder consumes.
+    pub followplayer: bool,
+    /// am_map.c's `m_paninc` (am_map.c:262): the automap pan increment set by
+    /// the arrow keys while `!followplayer`. Only its zero/nonzero state is
+    /// load-bearing here — AM_Ticker calls AM_changeWindowLoc while it is set,
+    /// forcing `followplayer = 0` (am_map.c:399). The window offset it also
+    /// updates (m_x/m_y) is rendering state this port does not model.
+    pub am_paninc_x: i32,
+    pub am_paninc_y: i32,
+    /// The `st_stuff.c` cheat sequences (cht_CheckCheat match state), the
+    /// port's equivalent of the C file-scope `cheatseq_t` globals.
+    pub cheat_bank: crate::m_cheat::CheatBank,
     pub storedemo: bool,
     pub startloadgame: i32,
     pub autostart: bool,
@@ -332,6 +354,9 @@ pub struct Engine {
     /// `activeplats[]` (p_local.h): thinker indices of the live plats, C's
     /// `MAXPLATS` slots (task 1771). `None` = free slot.
     pub activeplats: Vec<Option<u32>>,
+    /// `activeceilings[]` (p_ceilng.c): thinker indices of the live
+    /// ceilings, C's `MAXCEILINGS` slots. `None` = free slot.
+    pub activeceilings: Vec<Option<u32>>,
     /// The sector list. Empty: no level is ever loaded.
     pub sectors: Vec<Sector>,
     /// `numsectors` (0).
@@ -496,6 +521,8 @@ impl Engine {
             gameaction: GA_NOTHING,
             gameskill: 0,
             fastparm: false,
+            state_tics: crate::info::STATES.iter().map(|s| s.tics).collect(),
+            mobj_speed: crate::info::MOBJINFO.iter().map(|m| m.speed).collect(),
             gameepisode: 0,
             gamemap: 0,
             paused: false,
@@ -628,6 +655,11 @@ impl Engine {
             wipegamestate: GS_DEMOSCREEN,
             bfgedition: false,
             automapactive: false,
+            am_stopped: false,
+            followplayer: true,
+            am_paninc_x: 0,
+            am_paninc_y: 0,
+            cheat_bank: crate::m_cheat::CheatBank::new(),
             storedemo: false,
             startloadgame: 0,
             autostart: false,
@@ -647,6 +679,7 @@ impl Engine {
             show_messages: true, // m_menu.c: showMessages = 1
             thinkers: Vec::new(),
             activeplats: vec![None; crate::p_plats::MAXPLATS],
+            activeceilings: vec![None; crate::p_ceil::MAXCEILINGS],
             sectors: Vec::new(),
             numsectors: 0,
             leveltime: 0,
@@ -764,6 +797,22 @@ impl Engine {
     pub fn load_level(&mut self, episode: i32, map: i32, commercial: bool) {
         self.gamemap = map;
         self.gameepisode = episode;
+        // P_SetupLevel (p_setup.c:757-765): reset the per-level totals and the
+        // per-player kill / item / secret counts, and the console player's
+        // initial point of view height. A level change (e.g. the idclev cheat)
+        // must clear these exactly as the C does before it loads the new map;
+        // leveltime (p_setup.c:786) restarts with the map too (gametic keeps
+        // running, leveltime does not). All of these feed the state hash.
+        self.totalkills = 0;
+        self.totalitems = 0;
+        self.totalsecret = 0;
+        for i in 0..MAXPLAYERS {
+            self.players[i].killcount = 0;
+            self.players[i].secretcount = 0;
+            self.players[i].itemcount = 0;
+        }
+        self.players[self.consoleplayer as usize].viewz = 1;
+        self.leveltime = 0;
         // S_Start (p_setup.c:767): stop all sounds + change to the level's
         // music before the map is loaded ("Make sure all sounds are stopped
         // before Z_FreeTags"). gameepisode/gamemap must be set first; S_Start
@@ -771,6 +820,17 @@ impl Engine {
         // globals before calling in (g_game.c:1838), so this is a no-op there;
         // it keeps load_level self-contained for direct callers (tests).
         self.s_start();
+        // P_InitThinkers (p_tick.c:46), called from P_SetupLevel
+        // (p_setup.c:769) right after S_Start / Z_FreeTags and before the map
+        // is loaded: reset the thinker list so that NOTHING from the previous
+        // level survives into the new one. The C re-initialises the thinkercap
+        // linked list; the port's thinker list is a Vec. Without this, a level
+        // change (e.g. the idclev cheat, which is gated on !netgame only and so
+        // fires even on nightmare) leaves the old level's specials thinkers
+        // alive: their spec_sector / subsector sector indices refer to the old
+        // level's arrays and run out of bounds on the new one (t_glow
+        // sectors[381] on a 380-sector map, P_CheckSight rejectmatrix OOB).
+        self.thinkers.clear();
         let lvl = crate::p_setup::Level::load(&mut self.wads, episode, map, commercial);
         // blocklinks: one i32 per blockmap cell, -1 = NULL.
         let cells = (lvl.blockmap.width * lvl.blockmap.height) as usize;
@@ -778,6 +838,17 @@ impl Engine {
         // sector_thinglist: one i32 per sector, -1 = NULL.
         self.sector_thinglist = vec![-1i32; lvl.sectors.len()];
         self.level = Some(lvl);
+        // The C's global `numsectors` / `sectors` ARE the live map and are
+        // updated by P_LoadSectors the moment the new map is loaded, so any
+        // code that runs later in the same tic (P_CheckSight indexes
+        // rejectmatrix with `s1*numsectors+s2`) sees the new count. The port
+        // mirrors those globals in Engine::numsectors / Engine::sectors, but
+        // sync_sector_state only runs once per frame AFTER the tics — so right
+        // after a level change (idclev) they would still hold the PREVIOUS
+        // level's count for the rest of the tic, and P_CheckSight would index
+        // the new (smaller) rejectmatrix with the old (larger) numsectors and
+        // run off the end. Refresh the mirror now, at load time, like the C.
+        self.sync_sector_state();
         // Spawn everything. p_spawn_map_thing derives the level from
         // self.level, so keep it installed and iterate over a copy.
         let things = self.level.as_ref().unwrap().things.clone();
@@ -888,7 +959,11 @@ impl Engine {
         self.storedemo = false;
         self.startloadgame = -1;
 
-        self.d_start_title();
+        if self.autostart || self.netgame {
+            self.g_init_new(self.startskill, self.startepisode, self.startmap);
+        } else {
+            self.d_start_title();
+        }
         self.d_doom_loop();
     }
 
@@ -896,10 +971,44 @@ impl Engine {
     /// demo parms. All absent in the title cases; each one only feeds level
     /// play, so the parser records nothing observable here.
     fn parse_params(&mut self) {
-        // -skill / -attack / -proxy ... : level play.
-        // -timer : leveltime display.
-        // -playdemo/-weludemo/-fastdemo/-emergy: demo play (not title).
-        // The title cases pass only -iwad, handled in d_find_iwad.
+        use crate::argv::{check_parm, check_parm_with_args};
+        self.nomonsters = check_parm(&self.args, "-nomonsters") > 0;
+        self.respawnparm = check_parm(&self.args, "-respawn") > 0;
+        self.fastparm = check_parm(&self.args, "-fast") > 0;
+
+        // get skill / episode / map from parms
+        self.startskill = 2; // sk_medium
+        self.startepisode = 1;
+        self.startmap = 1;
+        self.autostart = false;
+
+        let first = |s: &str| s.bytes().next().map_or(0, |b| b as i32);
+        let p = check_parm_with_args(&self.args, "-skill", 1);
+        if p > 0 {
+            self.startskill = first(&self.args[p as usize + 1]) - '1' as i32;
+            self.autostart = true;
+        }
+        let p = check_parm_with_args(&self.args, "-episode", 1);
+        if p > 0 {
+            self.startepisode = first(&self.args[p as usize + 1]) - '0' as i32;
+            self.startmap = 1;
+            self.autostart = true;
+        }
+        let p = check_parm_with_args(&self.args, "-warp", 1);
+        if p > 0 {
+            let p = p as usize;
+            if self.gamemode == crate::stubs::MODE_COMMERCIAL {
+                self.startmap = atoi(&self.args[p + 1]);
+            } else {
+                self.startepisode = first(&self.args[p + 1]) - '0' as i32;
+                self.startmap = if p + 2 < self.args.len() {
+                    first(&self.args[p + 2]) - '0' as i32
+                } else {
+                    1
+                };
+            }
+            self.autostart = true;
+        }
     }
 
     /// `D_FindIWAD(IWAD_MASK_DOOM, &gamemission)` (d_iwad.c:702). The title
@@ -1504,3 +1613,20 @@ const IWADS: [(&str, i32); 14] = [
     ("hexen.wad", MISSION_HEXEN),
     ("strife1.wad", MISSION_STRIFE),
 ];
+/// C `atoi`: optional leading whitespace and sign, then decimal digits.
+fn atoi(s: &str) -> i32 {
+    let t = s.trim_start();
+    let (neg, t) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let mut v: i32 = 0;
+    for b in t.bytes() {
+        if !b.is_ascii_digit() {
+            break;
+        }
+        v = v.wrapping_mul(10).wrapping_add((b - b'0') as i32);
+    }
+    if neg { v.wrapping_neg() } else { v }
+}
