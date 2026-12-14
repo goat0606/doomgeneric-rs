@@ -252,7 +252,7 @@ impl Engine {
         if self.players[p].readyweapon == WP_CHAINSAW
             && self.thinkers[mo as usize].state == info::S_PLAY as i32
         {
-            self.s_start_sound(p as i32, info::sfx_sawidl);
+            self.s_start_sound(mo as i32, info::sfx_sawidl);
         }
         // check for change
         //  if player is dead, put the weapon away
@@ -383,7 +383,7 @@ impl Engine {
                 self.thinkers[self.linetarget.unwrap() as usize].x,
                 self.thinkers[self.linetarget.unwrap() as usize].y,
             ) as i32;
-            self.s_start_sound(p as i32, info::sfx_punch);
+            self.s_start_sound(mo as i32, info::sfx_punch);
         }
     }
 
@@ -479,7 +479,8 @@ impl Engine {
         an
     }
 
-    /// `P_GunShot` (p_pspr.c).
+    /// `P_GunShot` (p_pspr.c). NOTE: the C's P_GunShot plays NO sound; the
+    /// weapon sound is played once by the calling A_Fire* function.
     fn p_gun_shot(&mut self, player: u32, accurate: bool, damage: i32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
@@ -508,6 +509,7 @@ impl Engine {
         }
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        // ref plays the weapon sound first, from the player mobj
         self.s_start_sound(mo as i32, info::sfx_pistol);
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_CLIP, 1);
@@ -521,6 +523,7 @@ impl Engine {
     pub fn a_fire_shotgun(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        // ref plays the weapon sound once, before the 7 pellets
         self.s_start_sound(mo as i32, info::sfx_shotgn);
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_SHELL, 1);
@@ -536,6 +539,7 @@ impl Engine {
     pub fn a_fire_shotgun2(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        // ref plays the weapon sound first, from the player mobj
         self.s_start_sound(mo as i32, info::sfx_dshtgn);
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_SHELL, 2);
@@ -557,13 +561,13 @@ impl Engine {
     pub fn a_fire_cgun(&mut self, player: u32) {
         let p = player as usize;
         let mo = self.players[p].mo.unwrap() as u32;
+        // ref plays the weapon sound first (even before the ammo re-check)
         self.s_start_sound(mo as i32, info::sfx_pistol);
         // ref re-checks ammo here: refire can re-enter without p_check_ammo
         let ammo = WEAPONINFO[self.players[p].readyweapon as usize].ammo;
         if self.players[p].ammo[ammo as usize] == 0 {
             return;
         }
-        let mo = self.players[p].mo.unwrap() as u32;
         self.p_set_mobj_state(mo, S_PLAY_ATK2);
         self.decrease_ammo(player, AM_CLIP, 1);
         let flashstate = WEAPONINFO[self.players[p].readyweapon as usize].flashstate;
@@ -617,7 +621,8 @@ impl Engine {
 
     /// `A_BFGsound` (p_pspr.c).
     pub fn a_bfg_sound(&mut self, player: u32) {
-        self.s_start_sound(player as i32, info::sfx_bfg);
+        let mo = self.players[player as usize].mo.unwrap() as u32;
+        self.s_start_sound(mo as i32, info::sfx_bfg);
     }
 
     // ---- P_SetupPsprites / P_MovePsprites ----

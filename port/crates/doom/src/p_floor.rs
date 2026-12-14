@@ -28,7 +28,7 @@
 
 use crate::engine::Engine;
 use crate::game::Thinker;
-use crate::info;
+use crate::info::{sfx_pstop, sfx_stnmov};
 use crate::p_map::ML_TWOSIDED;
 use crate::p_plats::RES_PASTDEST;
 use crate::p_setup::FRACUNIT;
@@ -59,10 +59,9 @@ impl Engine {
             )
         };
         let res = self.t_move_plane(sector, speed, dest, crush, 0, direction);
-        // C: if (!(leveltime&7)) S_StartSound(&floor->sector->soundorg,
-        // sfx_stnmov);
+        // C: if (!(leveltime&7)) S_StartSound(&floor->sector->soundorg, sfx_stnmov);
         if self.leveltime & 7 == 0 {
-            self.s_start_sound(self.sound_org_origin(sector), info::sfx_stnmov);
+            self.s_start_sound(Self::sector_origin(sector), sfx_stnmov);
         }
         if res == RES_PASTDEST {
             self.level.as_mut().unwrap().sectors[sector].specialdata = None;
@@ -87,8 +86,7 @@ impl Engine {
                 }
             }
             self.thinkers[ti].spec = None;
-            // C: S_StartSound(&floor->sector->soundorg, sfx_pstop);
-            self.s_start_sound(self.sound_org_origin(sector), info::sfx_pstop);
+            self.s_start_sound(Self::sector_origin(sector), sfx_pstop);
         }
     }
 

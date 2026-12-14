@@ -149,7 +149,9 @@ impl Engine {
             self.iquehead = (self.iquehead + 1) & (ITEMQUESIZE - 1);
         }
         self.p_unset_thing_position(mobj);
-        // p_mobj.c:592 — stop any playing sound from this mobj.
+        // P_RemoveMobj (p_mobj.c:592): stop any sound this mobj is playing
+        // before freeing it — a missile's explosion sound dies with the
+        // missile, and the A stop line is part of the sound trace.
         self.s_stop_sound(mobj as i32);
         self.thinkers[i].is_mobj = false;
     }

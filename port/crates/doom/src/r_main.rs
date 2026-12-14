@@ -10,7 +10,7 @@ use crate::engine::Engine;
 use crate::m_fixed::{fixed_div, fixed_mul};
 use crate::p_setup::{Level, NF_SUBSECTOR};
 use crate::tables::FINETANGENT;
-use crate::tables_math::{finesine, finecosine, ANG90, FINEANGLES, FINEMASK};
+use crate::tables_math::{finesine, finecosine, slope_div, ANG90, ANG180, ANG270, FINEANGLES, FINEMASK};
 
 /// `FIELDOFVIEW` (r_main.c).
 pub const FIELDOFVIEW: i32 = 2048;
@@ -64,9 +64,65 @@ impl Engine {
         nodenum & !NF_SUBSECTOR as u32
     }
 
-    /// `R_PointToAngle2` (r_main.c): delegates to the math-verified
-    /// [`point_to_angle2`][crate::tables_math::point_to_angle2] — the same
-    /// implementation the `math` check exercises.
+    /// `R_PointToAngle` (r_main.c): the angle from the view origin to (x, y).
+    /// Eight octants, each returning a `tantoangle[SlopeDiv(..)]` arc-tangent
+    /// LUT value; all arithmetic wraps in angle_t (u32), exactly as the C.
+    pub fn r_point_to_angle(&self, x: i32, y: i32) -> u32 {
+        let ta = |i: u32| crate::tables::TANTOANGLE[i as usize];
+        let mut x = x.wrapping_sub(self.viewx);
+        let mut y = y.wrapping_sub(self.viewy);
+        if x == 0 && y == 0 {
+            return 0;
+        }
+        if x >= 0 {
+            // x >= 0
+            if y >= 0 {
+                // y >= 0
+                if x > y {
+                    // octant 0
+                    return ta(slope_div(y as u32, x as u32));
+                } else {
+                    // octant 1
+                    return ANG90.wrapping_sub(1).wrapping_sub(ta(slope_div(x as u32, y as u32)));
+                }
+            } else {
+                // y < 0
+                y = y.wrapping_neg();
+                if x > y {
+                    // octant 8
+                    return ta(slope_div(y as u32, x as u32)).wrapping_neg();
+                } else {
+                    // octant 7
+                    return ANG270.wrapping_add(ta(slope_div(x as u32, y as u32)));
+                }
+            }
+        } else {
+            // x < 0
+            x = x.wrapping_neg();
+            if y >= 0 {
+                // y >= 0
+                if x > y {
+                    // octant 3
+                    return ANG180.wrapping_sub(1).wrapping_sub(ta(slope_div(y as u32, x as u32)));
+                } else {
+                    // octant 2
+                    return ANG90.wrapping_add(ta(slope_div(x as u32, y as u32)));
+                }
+            } else {
+                // y < 0
+                y = y.wrapping_neg();
+                if x > y {
+                    // octant 4
+                    return ANG180.wrapping_add(ta(slope_div(y as u32, x as u32)));
+                } else {
+                    // octant 5
+                    return ANG270.wrapping_sub(1).wrapping_sub(ta(slope_div(x as u32, y as u32)));
+                }
+            }
+        }
+    }
+
+    /// `R_PointToAngle2` (r_main.c).
     pub fn r_point_to_angle2(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) -> u32 {
         self.viewx = x1;
         self.viewy = y1;
