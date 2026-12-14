@@ -7,8 +7,8 @@
 //! teleport line. Cross specials 39/97 teleport any thing; 125/126 only
 //! monsters (the port's cross gate already restricts those, like C's).
 //!
-//! C's `S_StartSound(fog, sfx_telept)` has no port counterpart and is not
-//! state-hashed, so it is elided.
+//! C's `S_StartSound(fog, sfx_telept)` follows each fog spawn (p_telept.c
+//! lines 113 and 119); the port makes the same calls.
 
 use crate::engine::Engine;
 use crate::info;
@@ -69,15 +69,17 @@ impl Engine {
                 let vh = self.players[p as usize].viewheight;
                 self.players[p as usize].viewz = z + vh;
             }
-            // sfx_telept at the old position — elided (no port sound path).
-            let _ = self.p_spawn_mobj(oldx, oldy, oldz, info::MT_TFOG);
+            // sfx_telept at the old position, then at the new one (C:113,119).
+            let fog1 = self.p_spawn_mobj(oldx, oldy, oldz, info::MT_TFOG);
+            self.s_start_sound(fog1 as i32, info::sfx_telept);
             let an = mang >> ANGLETOFINESHIFT;
-            let _ = self.p_spawn_mobj(
+            let fog2 = self.p_spawn_mobj(
                 mx.wrapping_add(20 * finecosine(an)),
                 my.wrapping_add(20 * finesine(an)),
                 z,
                 info::MT_TFOG,
             );
+            self.s_start_sound(fog2 as i32, info::sfx_telept);
             if self.thinkers[th].player.is_some() {
                 self.thinkers[th].reactiontime = 18;
             }
